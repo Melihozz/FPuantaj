@@ -141,3 +141,37 @@ describe('calculatePayroll', () => {
     );
   });
 });
+
+describe('calculatePayroll - ek ücret ve kesinti', () => {
+  it('toplam alacak = hak ediş + mesai + ek ücret - kesinti - avans', () => {
+    const result = calculatePayroll({
+      salary: 30000,
+      workingDays: 30,
+      daysWorked: 30,
+      advance: 1000,
+      overtime50: 500,
+      overtime100: 0,
+      officialPayment: 0,
+      cashPayment: 0,
+      extraPayment: 750,
+      deduction: 250,
+    });
+
+    expect(result.totalReceivable).toBeCloseTo(30000 + 500 + 750 - 250 - 1000, 6);
+  });
+
+  it('ek ücret ve kesinti verilmezse toplam eskisi gibi hesaplanır', () => {
+    const result = calculatePayroll({
+      salary: 30000,
+      workingDays: 30,
+      daysWorked: 30,
+      advance: 1000,
+      overtime50: 500,
+      overtime100: 0,
+      officialPayment: 0,
+      cashPayment: 0,
+    });
+
+    expect(result.totalReceivable).toBeCloseTo(29500, 6);
+  });
+});

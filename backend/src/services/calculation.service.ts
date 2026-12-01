@@ -17,6 +17,10 @@ export interface CalculationInput {
   overtime100: number;
   officialPayment: number;
   cashPayment: number;
+  /** Ek ücret toplamı (yol parası, harcama...) - toplama eklenir */
+  extraPayment?: number;
+  /** Kesinti toplamı - toplamdan düşülür */
+  deduction?: number;
 }
 
 /**
@@ -131,6 +135,12 @@ export function calculatePayroll(input: CalculationInput): CalculationResult {
   if (input.cashPayment < 0) {
     throw new Error('Elden ödeme negatif olamaz');
   }
+  if ((input.extraPayment ?? 0) < 0) {
+    throw new Error('Ek ücret negatif olamaz');
+  }
+  if ((input.deduction ?? 0) < 0) {
+    throw new Error('Kesinti negatif olamaz');
+  }
 
   // Calculate daily wage: salary / workingDays
   const dailyWage = calculateDailyWage(input.salary, input.workingDays);
@@ -151,6 +161,7 @@ export function calculatePayroll(input: CalculationInput): CalculationResult {
   return {
     dailyWage,
     earnedSalary,
-    totalReceivable,
+    // Ek ücret toplama eklenir, kesinti düşülür
+    totalReceivable: totalReceivable + (input.extraPayment ?? 0) - (input.deduction ?? 0),
   };
 }

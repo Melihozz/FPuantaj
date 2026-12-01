@@ -136,6 +136,7 @@ export const FIELD_LABELS: Record<string, string> = {
   startDate: 'İşe Giriş Tarihi',
   endDate: 'İşten Çıkış Tarihi',
   salary: 'Maaş',
+  officialSalary: 'Resmi Maaş',
   workingDays: 'Çalışma Gün Sayısı',
   daysWorked: 'Çalıştığı Gün',
   advance: 'Avans',
@@ -147,6 +148,18 @@ export const FIELD_LABELS: Record<string, string> = {
   amount: 'Tutar',
   description: 'Açıklama',
   paymentDate: 'Ödeme Tarihi',
+  officialAdvance: 'Resmi Avans',
+  extraPayment: 'Ek Ücret',
+  deduction: 'Kesinti',
+  type: 'Tür',
+  month: 'Ay',
+  year: 'Yıl',
+  hours: 'Saat',
+  multiplier: 'Çarpan',
+  leaveStart: 'İzin Başlangıç',
+  leaveEnd: 'İzin Bitiş',
+  leaveDays: 'İzin Günü',
+  seniorityDate: 'Kıdem Başlangıcı',
 };
 
 // Helper to format field name

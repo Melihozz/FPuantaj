@@ -34,19 +34,27 @@ model WorkAreaCategory {
 }
 
 model Employee {
-  id             String         @id @default(uuid())
-  fullName       String
-  workArea       String         // WorkAreaCategory.code
-  isInsured      Boolean        @default(false)
-  startDate      DateTime
-  endDate        DateTime?
-  salary         Float
-  workingDays    Int            @default(30)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  payrollEntries PayrollEntry[]
-  trafficFines   TrafficFine[]
-  overtimeEntries OvertimeEntry[]
+  id                 String              @id @default(uuid())
+  fullName           String
+  workArea           String // WorkAreaCategory.code
+  isInsured          Boolean             @default(false)
+  startDate          DateTime
+  endDate            DateTime?
+  salary             Float
+  /// Sigortalı çalışanın resmi (bordroya yansıyan) aylık maaşı.
+  /// Resmi ödeme bu değerden hesaplanır, kalanı elden ödenir.
+  officialSalary     Float               @default(28075)
+  workingDays        Int                 @default(30)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  payrollEntries     PayrollEntry[]
+  trafficFines       TrafficFine[]
+  overtimeEntries    OvertimeEntry[]
+  payrollAdjustments PayrollAdjustment[]
+  leaveRecords       LeaveRecord[]
+  /// Yıllık izin hesabının kıdem başlangıcı. Boşsa işe giriş tarihi (startDate)
+  /// kullanılır. Puantajı etkilemez; sadece izin hesabında kullanılır.
+  seniorityDate      DateTime?
 }
 
 model PayrollEntry {
@@ -55,6 +63,13 @@ model PayrollEntry {
   employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   month           Int
   year            Int
+  /// O ayın çalışan bilgileri (anlık kopya). Çalışan sonradan düzenlense bile
+  /// geçmiş ayın hesabı değişmesin diye ay bazında burada saklanır.
+  salary          Float
+  officialSalary  Float
+  isInsured       Boolean
+  workingDays     Int
+  workArea        String
   sortOrder       Int      @default(0)
   daysWorked      Int      @default(0)
   advance         Float    @default(0)
@@ -63,6 +78,10 @@ model PayrollEntry {
   overtime100     Float    @default(0)
   officialPayment Float    @default(0)
   cashPayment     Float    @default(0)
+  /// O ayın ek ücret ve kesinti TOPLAMLARI (detaylar PayrollAdjustment'ta).
+  /// Sadece gayri resmi (elden) kısma eklenir / düşülür.
+  extraPayment    Float    @default(0)
+  deduction       Float    @default(0)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -70,14 +89,14 @@ model PayrollEntry {
 }
 
 model TrafficFine {
-  id          String              @id @default(uuid())
+  id          String               @id @default(uuid())
   employeeId  String
-  employee    Employee            @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee    Employee             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   fineDate    DateTime
   amount      Float
   description String?
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime            @updatedAt
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
   payments    TrafficFinePayment[]
 
   @@index([employeeId])
@@ -99,11 +118,11 @@ model AuditLog {
   id         String   @id @default(uuid())
   userId     String
   user       User     @relation(fields: [userId], references: [id])
-  action     String   // CREATE | UPDATE | DELETE
-  entityType String   // EMPLOYEE | PAYROLL
+  action     String // CREATE | UPDATE | DELETE
+  entityType String // EMPLOYEE | PAYROLL
   entityId   String
   entityName String
-  changes    String   // JSON string olarak serialize edilir
+  changes    String // JSON string olarak serialize edilir
   timestamp  DateTime @default(now())
 
   @@index([entityType, entityId])
@@ -111,22 +130,56 @@ model AuditLog {
 }
 
 model OvertimeEntry {
-  id         String   @id @default(uuid())
-  employeeId String
-  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  entryDate  DateTime
-  month      Int
-  year       Int
-  type       String   // OVERTIME_50 | OVERTIME_100
-  multiplier Float
-  hours      Float
-  amount     Float
+  id          String   @id @default(uuid())
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  entryDate   DateTime
+  month       Int
+  year        Int
+  type        String // OVERTIME_50 | OVERTIME_100
+  multiplier  Float
+  hours       Float
+  amount      Float
   description String? // max 100
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@index([employeeId])
   @@index([month, year])
   @@index([entryDate])
 }
 
+/// Puantaja elle girilen ek ücret (yol parası, harcama...) ve kesinti kayıtları.
+/// Bir çalışana aynı ay için birden çok kayıt girilebilir; toplamları
+/// PayrollEntry.extraPayment / PayrollEntry.deduction alanlarına yazılır.
+model PayrollAdjustment {
+  id          String   @id @default(uuid())
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  month       Int
+  year        Int
+  type        String // EXTRA_PAY | DEDUCTION
+  amount      Float
+  description String
+  entryDate   DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([employeeId, year, month])
+  @@index([year, month])
+}
+
+/// Kullanılan yıllık izin kayıtları. Hak edilen izin işe giriş tarihinden
+/// otomatik hesaplanır (bkz. services/leave.calculation.ts); burada sadece
+/// kullanılanlar tutulur.
+model LeaveRecord {
+  id          String   @id @default(uuid())
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startDate   DateTime
+  endDate     DateTime
+  days        Float
+  description String?
+  createdAt   DateTime @default(now())
+
+  @@index([employeeId])
+}

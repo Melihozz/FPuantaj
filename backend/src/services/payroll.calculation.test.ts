@@ -15,6 +15,7 @@ import {
  */
 
 const OFFICIAL_DAILY = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
+const NO_ADJ = { extraPayment: 0, deduction: 0 };
 
 describe('calculateOfficialAndCash - sabitler', () => {
   it('resmi taban 28075 / 30 gün', () => {
@@ -25,34 +26,34 @@ describe('calculateOfficialAndCash - sabitler', () => {
 
 describe('calculateOfficialAndCash - SİGORTASIZ', () => {
   it('resmi ödeme her zaman 0, her şey elden', () => {
-    const result = calculateOfficialAndCash(false, 40000, 30, 30, 1000, 500, 0, 0);
+    const result = calculateOfficialAndCash(false, 40000, 30, 30, 1000, 500, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
     expect(result.cashPayment).toBeCloseTo(41500, 6); // 40000 + 1000 + 500
   });
 
   it('elden avans elden ödemeden düşülür', () => {
-    const result = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 5000, 0);
+    const result = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 5000, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
     expect(result.cashPayment).toBeCloseTo(35000, 6);
   });
 
   it('sigortasızda resmi avans yok sayılır', () => {
-    const withOfficialAdvance = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 0, 9999);
-    const withoutOfficialAdvance = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 0, 0);
+    const withOfficialAdvance = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 0, 9999, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+    const withoutOfficialAdvance = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(withOfficialAdvance).toEqual(withoutOfficialAdvance);
   });
 
   it('avans hak edişten büyükse elden ödeme 0 olur (negatife düşmez)', () => {
-    const result = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 99999, 0);
+    const result = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 99999, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.cashPayment).toBe(0);
   });
 
   it('yarım ay çalışma', () => {
-    const result = calculateOfficialAndCash(false, 30000, 30, 15, 0, 0, 0, 0);
+    const result = calculateOfficialAndCash(false, 30000, 30, 15, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
     expect(result.cashPayment).toBeCloseTo(15000, 6);
@@ -61,7 +62,7 @@ describe('calculateOfficialAndCash - SİGORTASIZ', () => {
 
 describe('calculateOfficialAndCash - SİGORTALI', () => {
   it('tam ay: resmi taban 28075, kalanı + mesailer elden', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 1000, 500, 0, 0);
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 1000, 500, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBeCloseTo(28075, 6);
     // (40000 - 28075) + 1000 + 500
@@ -69,7 +70,7 @@ describe('calculateOfficialAndCash - SİGORTALI', () => {
   });
 
   it('yarım ay: resmi taban da yarıya iner', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 15, 0, 0, 0, 0);
+    const result = calculateOfficialAndCash(true, 40000, 30, 15, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     const expectedOfficial = OFFICIAL_DAILY * 15; // 14037.5
     expect(result.officialPayment).toBeCloseTo(expectedOfficial, 6);
@@ -77,28 +78,28 @@ describe('calculateOfficialAndCash - SİGORTALI', () => {
   });
 
   it('maaş resmi tabanın altındaysa TAMAMI resmi, elden 0', () => {
-    const result = calculateOfficialAndCash(true, 20000, 30, 30, 0, 0, 0, 0);
+    const result = calculateOfficialAndCash(true, 20000, 30, 30, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBeCloseTo(20000, 6);
     expect(result.cashPayment).toBeCloseTo(0, 6);
   });
 
   it('maaş resmi tabanın altında ama mesai varsa: mesai elden gider', () => {
-    const result = calculateOfficialAndCash(true, 20000, 30, 30, 800, 200, 0, 0);
+    const result = calculateOfficialAndCash(true, 20000, 30, 30, 800, 200, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBeCloseTo(20000, 6);
     expect(result.cashPayment).toBeCloseTo(1000, 6);
   });
 
   it('iki avans kendi kanalından düşülür', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 1000, 500, 2000, 5000);
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 1000, 500, 2000, 5000, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBeCloseTo(28075 - 5000, 6); // 23075
     expect(result.cashPayment).toBeCloseTo(13425 - 2000, 6); // 11425
   });
 
   it('resmi avans resmi tabanı aşarsa resmi ödeme 0 olur, eldene TAŞMAZ', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 99999);
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 99999, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
     // elden taraf resmi avanstan etkilenmez
@@ -106,26 +107,94 @@ describe('calculateOfficialAndCash - SİGORTALI', () => {
   });
 
   it('elden avans elden bazı aşarsa elden 0 olur, resmiye TAŞMAZ', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 99999, 0);
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 99999, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.cashPayment).toBe(0);
     expect(result.officialPayment).toBeCloseTo(28075, 6);
   });
 
   it('çalışılan gün 0 ise her iki ödeme de 0', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 0, 0, 0, 0, 0);
+    const result = calculateOfficialAndCash(true, 40000, 30, 0, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
     expect(result.cashPayment).toBe(0);
   });
 
   it('30 günden fazla çalışma (31 gün) resmi tabanı orantılı büyütür', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 31, 0, 0, 0, 0);
+    const result = calculateOfficialAndCash(true, 40000, 30, 31, 0, 0, 0, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     const earned = (40000 / 30) * 31;
     const expectedOfficial = Math.min(earned, OFFICIAL_DAILY * 31);
     expect(result.officialPayment).toBeCloseTo(expectedOfficial, 6);
     expect(result.cashPayment).toBeCloseTo(earned - expectedOfficial, 6);
+  });
+});
+
+describe('calculateOfficialAndCash - çalışana özel resmi maaş', () => {
+  it('resmi maaş 33000 ise tam ayda resmi ödeme 33000, kalanı elden', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 0, 33000, NO_ADJ);
+
+    expect(result.officialPayment).toBeCloseTo(33000, 6);
+    expect(result.cashPayment).toBeCloseTo(7000, 6);
+  });
+
+  it('yarım ayda resmi ödeme resmi maaşın yarısı', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 15, 0, 0, 0, 0, 33000, NO_ADJ);
+
+    expect(result.officialPayment).toBeCloseTo(16500, 6);
+    expect(result.cashPayment).toBeCloseTo(20000 - 16500, 6);
+  });
+
+  it('resmi maaş toplam maaştan büyükse resmi ödeme hak edişi aşmaz', () => {
+    const result = calculateOfficialAndCash(true, 30000, 30, 30, 0, 0, 0, 0, 35000, NO_ADJ);
+
+    expect(result.officialPayment).toBeCloseTo(30000, 6);
+    expect(result.cashPayment).toBeCloseTo(0, 6);
+  });
+
+  it('sigortasızda resmi maaş yok sayılır', () => {
+    const result = calculateOfficialAndCash(false, 40000, 30, 30, 0, 0, 0, 0, 33000, NO_ADJ);
+
+    expect(result.officialPayment).toBe(0);
+    expect(result.cashPayment).toBeCloseTo(40000, 6);
+  });
+});
+
+describe('calculateOfficialAndCash - ek ücret ve kesinti', () => {
+  it('ek ücret sadece gayri resmiye eklenir, resmi değişmez', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 0, 28075, { extraPayment: 1500, deduction: 0 });
+
+    expect(result.officialPayment).toBeCloseTo(28075, 6);
+    expect(result.cashPayment).toBeCloseTo(40000 - 28075 + 1500, 6);
+  });
+
+  it('kesinti sadece gayri resmiden düşer, resmi değişmez', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 0, 28075, { extraPayment: 0, deduction: 2000 });
+
+    expect(result.officialPayment).toBeCloseTo(28075, 6);
+    expect(result.cashPayment).toBeCloseTo(40000 - 28075 - 2000, 6);
+  });
+
+  it('kesinti gayri resmiden büyükse gayri resmi 0 olur, resmiye dokunulmaz', () => {
+    const result = calculateOfficialAndCash(true, 30000, 30, 30, 0, 0, 0, 0, 28075, { extraPayment: 0, deduction: 99999 });
+
+    expect(result.officialPayment).toBeCloseTo(28075, 6);
+    expect(result.cashPayment).toBe(0);
+  });
+
+  it('resmi avans resmiden, ek ücret ve kesinti gayri resmiden', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 1000, 0, 2000, 5000, 28075, { extraPayment: 750, deduction: 250 });
+
+    expect(result.officialPayment).toBeCloseTo(28075 - 5000, 6);
+    // (40000 - 28075) + 1000 mesai + 750 ek - 250 kesinti - 2000 G.R. avans
+    expect(result.cashPayment).toBeCloseTo(40000 - 28075 + 1000 + 750 - 250 - 2000, 6);
+  });
+
+  it('sigortasızda ek ücret ve kesinti elden ödemeye yansır', () => {
+    const result = calculateOfficialAndCash(false, 30000, 30, 30, 0, 0, 0, 0, 28075, { extraPayment: 500, deduction: 1500 });
+
+    expect(result.officialPayment).toBe(0);
+    expect(result.cashPayment).toBeCloseTo(29000, 6);
   });
 });
 
@@ -139,6 +208,9 @@ describe('calculateOfficialAndCash - değişmezler (property)', () => {
     overtime100: fc.double({ min: 0, max: 50_000, noNaN: true }),
     cashAdvance: fc.double({ min: 0, max: 100_000, noNaN: true }),
     officialAdvance: fc.double({ min: 0, max: 100_000, noNaN: true }),
+    officialSalary: fc.double({ min: 0, max: 200_000, noNaN: true }),
+    extraPayment: fc.constant(0),
+    deduction: fc.constant(0),
   });
 
   interface SplitInput {
@@ -150,6 +222,9 @@ describe('calculateOfficialAndCash - değişmezler (property)', () => {
     overtime100: number;
     cashAdvance: number;
     officialAdvance: number;
+    officialSalary: number;
+    extraPayment: number;
+    deduction: number;
   }
 
   const run = (i: SplitInput) =>
@@ -161,7 +236,9 @@ describe('calculateOfficialAndCash - değişmezler (property)', () => {
       i.overtime50,
       i.overtime100,
       i.cashAdvance,
-      i.officialAdvance
+      i.officialAdvance,
+      i.officialSalary,
+      { extraPayment: i.extraPayment, deduction: i.deduction }
     );
 
   it('hiçbir ödeme negatif olamaz', () => {

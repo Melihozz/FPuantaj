@@ -13,6 +13,7 @@ import LogPage from './pages/LogPage';
 import TrafficFinesPage from './pages/TrafficFinesPage';
 import OvertimePage from './pages/OvertimePage';
 import CategoriesPage from './pages/CategoriesPage';
+import LeavePage from './pages/LeavePage';
 
 // Redirect authenticated users away from login page
 function PublicRoute({ children }: { children: React.ReactNode }) {
@@ -51,6 +52,7 @@ function AppRoutes() {
         <Route path="/calisanlar" element={<ErrorBoundary><EmployeesPage /></ErrorBoundary>} />
         <Route path="/kategoriler" element={<ErrorBoundary><CategoriesPage /></ErrorBoundary>} />
         <Route path="/mesailer" element={<ErrorBoundary><OvertimePage /></ErrorBoundary>} />
+        <Route path="/yillik-izin" element={<ErrorBoundary><LeavePage /></ErrorBoundary>} />
         <Route path="/trafik-cezalari" element={<ErrorBoundary><TrafficFinesPage /></ErrorBoundary>} />
         <Route path="/log" element={<ErrorBoundary><LogPage /></ErrorBoundary>} />
       </Route>

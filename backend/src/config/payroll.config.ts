@@ -1,15 +1,14 @@
 /**
  * Puantaj hesaplama sabitleri
  *
- * Resmi (sigortalı) ödeme tabanı burada TEK yerde tanımlıdır.
- * Frontend bu değeri GET /api/config/payroll ile buradan çeker; böylece
- * asgari ücret değiştiğinde sadece bu dosya (veya env) güncellenir.
- *
- * Değiştirmeden önce: bu değer geçmiş dönemlerin resmi/elden dağılımını da
- * yeniden hesaplar, çünkü dağılım okuma anında türetiliyor.
+ * Resmi ödeme artık çalışan bazında tutulur (Employee.officialSalary).
+ * Aşağıdaki değer sadece VARSAYILANDIR: yeni sigortalı çalışan eklenirken
+ * resmi maaş alanı bu değerle önceden doldurulur ve resmi maaş gönderilmezse
+ * bu değer kaydedilir. Bu değeri değiştirmek mevcut çalışanları ETKİLEMEZ.
+ * Frontend bu değeri GET /api/config/payroll ile çeker.
  */
 
-/** Resmi ödeme tabanı (aylık). Env ile geçersiz kılınabilir: OFFICIAL_WAGE_BASE */
+/** Varsayılan resmi maaş (aylık). Env ile geçersiz kılınabilir: OFFICIAL_WAGE_BASE */
 export const FIXED_OFFICIAL_PAYMENT = readPositiveNumber(
   process.env.OFFICIAL_WAGE_BASE,
   28075

@@ -12,6 +12,8 @@ import {
   isApiError,
 } from '../api/employee';
 import { Category } from '../api/category';
+import { getPayrollConfig, DEFAULT_PAYROLL_CONFIG } from '../api/config';
+import { MONTH_NAMES } from '../api/payroll';
 import { useCategories } from '../context/CategoryContext';
 import { useToast } from '../context/ToastContext';
 import { PanelLoader } from '../components/Loaders';
@@ -31,6 +33,37 @@ import {
  * Türkçe kurallarına göre: i -> İ, ı -> I (düz toUpperCase "i"yi "I" yapardı).
  */
 const toUpperTr = (text: string) => text.toLocaleUpperCase('tr-TR');
+
+/** İçinde bulunulan ay ve önceki 11 ay (en yeni başta), "YYYY-M" anahtarlı */
+function recentPeriods(): { key: string; month: number; year: number; label: string }[] {
+  const now = new Date();
+  const list = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const month = d.getMonth() + 1;
+    const year = d.getFullYear();
+    list.push({ key: `${year}-${month}`, month, year, label: `${MONTH_NAMES[month]} ${year}` });
+  }
+  return list;
+}
+
+/**
+ * Yeni sigortalı çalışan için önerilen resmi maaş (backend'deki varsayılan asgari ücret).
+ * Sadece formu önceden doldurmak içindir; kullanıcı her çalışan için değiştirebilir.
+ */
+function useDefaultOfficialSalary(): number {
+  const [value, setValue] = useState(DEFAULT_PAYROLL_CONFIG.officialWageBase);
+  useEffect(() => {
+    let cancelled = false;
+    getPayrollConfig().then((config) => {
+      if (!cancelled) setValue(config.officialWageBase);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return value;
+}
 
 // Modal component for add/edit employee
 interface EmployeeModalProps {
@@ -53,6 +86,7 @@ interface BulkEmployeeRow {
   startDate: string;
   endDate: string;
   salary: number;
+  officialSalary: number;
   workingDays: number;
 }
 
@@ -63,19 +97,20 @@ interface BulkEmployeeModalProps {
   isLoading: boolean;
 }
 
-const createBulkRow = (): BulkEmployeeRow => ({
+const createBulkRow = (officialSalary: number): BulkEmployeeRow => ({
   id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
   fullName: '',
   isInsured: false,
   startDate: new Date().toISOString().split('T')[0],
   endDate: '',
   salary: 0,
+  officialSalary,
   workingDays: 30,
 });
 
-const defaultBulkGroup = (defaultWorkArea: string): BulkGroupFormData => ({
+const defaultBulkGroup = (defaultWorkArea: string, officialSalary: number): BulkGroupFormData => ({
   workArea: defaultWorkArea,
-  rows: [createBulkRow()],
+  rows: [createBulkRow(officialSalary)],
 });
 
 /** Kategori seçim listesi - tanımlı kategori yoksa uyarı gösterir */
@@ -119,6 +154,9 @@ function CategorySelect({
 function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: EmployeeModalProps) {
   const { categories } = useCategories();
   const defaultWorkArea = categories[0]?.code ?? '';
+  const defaultOfficialSalary = useDefaultOfficialSalary();
+  const periods = recentPeriods();
+  const [effectivePeriod, setEffectivePeriod] = useState(periods[0].key);
 
   const [formData, setFormData] = useState<CreateEmployeeInput>({
     fullName: '',
@@ -127,6 +165,7 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
     startDate: new Date().toISOString().split('T')[0],
     endDate: null,
     salary: 0,
+    officialSalary: defaultOfficialSalary,
     workingDays: 30,
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -140,6 +179,7 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
         startDate: employee.startDate.split('T')[0],
         endDate: employee.endDate ? employee.endDate.split('T')[0] : null,
         salary: employee.salary,
+        officialSalary: employee.officialSalary,
         workingDays: employee.workingDays,
       });
     } else {
@@ -150,10 +190,12 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
         startDate: new Date().toISOString().split('T')[0],
         endDate: null,
         salary: 0,
+        officialSalary: defaultOfficialSalary,
         workingDays: 30,
       });
     }
     setErrors({});
+    setEffectivePeriod(recentPeriods()[0].key);
     // defaultWorkArea kategoriler yüklendikçe değişir; bilerek bağımlılığa
     // eklenmedi, aksi halde form açıkken seçim sıfırlanırdı
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -171,6 +213,9 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
     if (formData.salary <= 0) {
       newErrors.salary = 'Maaş pozitif bir sayı olmalıdır';
     }
+    if (formData.isInsured && !((formData.officialSalary ?? 0) > 0)) {
+      newErrors.officialSalary = 'Resmi maaş pozitif bir sayı olmalıdır';
+    }
     if (formData.workingDays && (formData.workingDays < 1 || formData.workingDays > 31)) {
       newErrors.workingDays = 'Çalışma gün sayısı 1-31 arasında olmalıdır';
     }
@@ -182,7 +227,13 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
 
     try {
       // Kaydederken de büyük harfe zorla (yapıştırma/otomatik doldurma güvencesi)
-      await onSave({ ...formData, fullName: toUpperTr(formData.fullName.trim()) });
+      const effective = periods.find((p) => p.key === effectivePeriod) ?? periods[0];
+      await onSave({
+        ...formData,
+        fullName: toUpperTr(formData.fullName.trim()),
+        // Düzenlemede: değişiklik seçilen aydan itibaren puantaja yansır
+        ...(employee ? { effectiveMonth: effective.month, effectiveYear: effective.year } : {}),
+      });
       onClose();
     } catch (error) {
       if (isApiError(error) && error.details) {
@@ -259,6 +310,31 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
             <span className="ml-auto text-xs text-ink-400">SGK kapsamında çalışıyor</span>
           </label>
 
+          {formData.isInsured && (
+            <div>
+              <label htmlFor="employee_officialSalary" className="form-label">
+                Resmi Maaş (₺) *
+              </label>
+              <input
+                id="employee_officialSalary"
+                type="number"
+                value={formData.officialSalary ?? 0}
+                onChange={(e) => setFormData({ ...formData, officialSalary: parseFloat(e.target.value) || 0 })}
+                className={`field ${errors.officialSalary ? 'field-invalid' : ''}`}
+                min="0"
+                step="0.01"
+                disabled={isLoading}
+              />
+              {errors.officialSalary ? (
+                <p className="form-error">{errors.officialSalary}</p>
+              ) : (
+                <p className="mt-1 text-xs text-ink-400">
+                  Resmi ödeme bu tutardan hesaplanır, maaşın kalanı elden ödenir.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label htmlFor="employee_startDate" className="form-label">
@@ -327,6 +403,32 @@ function EmployeeModal({ isOpen, onClose, onSave, employee, isLoading }: Employe
             </div>
           </div>
 
+          {employee && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-3">
+              <label htmlFor="employee_effectivePeriod" className="form-label">
+                Değişiklik hangi aydan itibaren geçerli?
+              </label>
+              <select
+                id="employee_effectivePeriod"
+                value={effectivePeriod}
+                onChange={(e) => setEffectivePeriod(e.target.value)}
+                className="field"
+                disabled={isLoading}
+              >
+                {periods.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.label}
+                    {p.key === periods[0].key ? ' (bu ay)' : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-ink-500">
+                Formdaki maaş, resmi maaş, sigorta, gün ve çalışma alanı bilgileri seçilen ay ve
+                sonrasındaki puantajlara uygulanır. Önceki aylar olduğu gibi kalır.
+              </p>
+            </div>
+          )}
+
           <div className="-mx-6 -mb-6 mt-6 flex flex-wrap justify-end gap-3 border-t border-ink-200/70 bg-ink-50/60 px-6 py-4">
             <button
               type="button"
@@ -354,12 +456,16 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
   const { categories } = useCategories();
   const defaultWorkArea = categories[0]?.code ?? '';
 
-  const [groups, setGroups] = useState<BulkGroupFormData[]>([defaultBulkGroup(defaultWorkArea)]);
+  const defaultOfficialSalary = useDefaultOfficialSalary();
+
+  const [groups, setGroups] = useState<BulkGroupFormData[]>([
+    defaultBulkGroup(defaultWorkArea, defaultOfficialSalary),
+  ]);
   const [errors, setErrors] = useState<string[]>([]);
 
   useEffect(() => {
     if (!isOpen) return;
-    setGroups([defaultBulkGroup(defaultWorkArea)]);
+    setGroups([defaultBulkGroup(defaultWorkArea, defaultOfficialSalary)]);
     setErrors([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -372,14 +478,15 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
     );
   };
 
-  const addGroup = () => setGroups((prev) => [...prev, defaultBulkGroup(defaultWorkArea)]);
+  const addGroup = () =>
+    setGroups((prev) => [...prev, defaultBulkGroup(defaultWorkArea, defaultOfficialSalary)]);
   const removeGroup = (index: number) =>
     setGroups((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)));
 
   const addRow = (groupIndex: number) => {
     setGroups((prev) =>
       prev.map((group, i) =>
-        i === groupIndex ? { ...group, rows: [...group.rows, createBulkRow()] } : group
+        i === groupIndex ? { ...group, rows: [...group.rows, createBulkRow(defaultOfficialSalary)] } : group
       )
     );
   };
@@ -430,6 +537,9 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
         if (row.salary <= 0) {
           validationErrors.push(`${idx + 1}. kategori / satır ${rowIndex + 1}: maaş pozitif olmalıdır.`);
         }
+        if (row.isInsured && !(row.officialSalary > 0)) {
+          validationErrors.push(`${idx + 1}. kategori / satır ${rowIndex + 1}: resmi maaş pozitif olmalıdır.`);
+        }
         if (row.workingDays < 1 || row.workingDays > 31) {
           validationErrors.push(`${idx + 1}. kategori / satır ${rowIndex + 1}: çalışma gün sayısı 1-31 arasında olmalıdır.`);
         }
@@ -444,6 +554,7 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
           startDate: row.startDate,
           endDate: row.endDate || null,
           salary: row.salary,
+          officialSalary: row.officialSalary,
           workingDays: row.workingDays,
         });
       });
@@ -536,6 +647,7 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">Ad Soyad</th>
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">Sigortalı</th>
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">Maaş</th>
+                        <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">Resmi Maaş</th>
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">Çalışma Günü</th>
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">İşe Giriş</th>
                         <th className="px-2 py-2.5 text-left text-[11px] font-bold uppercase tracking-[0.04em] text-ink-500">İşten Çıkış</th>
@@ -582,6 +694,23 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
                               step="0.01"
                               disabled={isLoading}
                             />
+                          </td>
+                          <td className="px-2 py-2 min-w-[120px]">
+                            <label htmlFor={`bulk_officialsalary_${index}_${row.id}`} className="sr-only">Resmi Maaş</label>
+                            {row.isInsured ? (
+                              <input
+                                id={`bulk_officialsalary_${index}_${row.id}`}
+                                type="number"
+                                value={row.officialSalary}
+                                onChange={(e) => updateRow(index, row.id, 'officialSalary', parseFloat(e.target.value) || 0)}
+                                className="field-cell"
+                                min="0"
+                                step="0.01"
+                                disabled={isLoading}
+                              />
+                            ) : (
+                              <span className="block px-2 text-sm text-ink-400" title="Sadece sigortalı çalışanlar için">—</span>
+                            )}
                           </td>
                           <td className="px-2 py-2 min-w-[110px]">
                             <label htmlFor={`bulk_workingdays_${index}_${row.id}`} className="sr-only">Çalışma Günü</label>
@@ -687,6 +816,67 @@ function BulkEmployeeModal({ isOpen, onClose, onSave, isLoading }: BulkEmployeeM
 }
 
 
+// Pasife alma: işten çıkış tarihi seçtirir (varsayılan bugün)
+function DeactivateModal({
+  employee,
+  isLoading,
+  onClose,
+  onConfirm,
+}: {
+  employee: Employee;
+  isLoading: boolean;
+  onClose: () => void;
+  onConfirm: (endDate: string) => void;
+}) {
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const [endDate, setEndDate] = useState(todayStr);
+  const startStr = employee.startDate.split('T')[0];
+  const invalid = !endDate || endDate < startStr;
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-panel max-w-md">
+        <div className="modal-header">
+          <h2 className="modal-title">Pasife Al</h2>
+        </div>
+        <div className="space-y-4 p-6">
+          <p className="text-sm text-ink-700">
+            <strong>{employee.fullName}</strong> pasife alınacak. Çıkış tarihinden sonraki ayların
+            puantajında görünmez; geçmiş kayıtları silinmez.
+          </p>
+          <div>
+            <label htmlFor="deactivate_endDate" className="form-label">İşten Çıkış Tarihi *</label>
+            <input
+              id="deactivate_endDate"
+              type="date"
+              value={endDate}
+              min={startStr}
+              onChange={(e) => setEndDate(e.target.value)}
+              className={`field ${invalid ? 'field-invalid' : ''}`}
+              disabled={isLoading}
+            />
+            {invalid && endDate && <p className="form-error">Çıkış tarihi işe girişten önce olamaz</p>}
+          </div>
+        </div>
+        <div className="flex justify-end gap-3 border-t border-ink-200/70 bg-ink-50/60 px-6 py-4">
+          <button type="button" onClick={onClose} className="btn btn-secondary" disabled={isLoading}>
+            İptal
+          </button>
+          <button
+            type="button"
+            onClick={() => onConfirm(endDate)}
+            className="btn btn-primary"
+            disabled={isLoading || invalid}
+          >
+            {isLoading ? 'Kaydediliyor...' : 'Pasife Al'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Delete confirmation modal
 interface DeleteModalProps {
   isOpen: boolean;
@@ -738,11 +928,13 @@ interface EmployeeCardProps {
   employee: Employee;
   onEdit: (employee: Employee) => void;
   onDelete: (employee: Employee) => void;
+  /** Aktifse pasife alır, pasifse aktife alır */
+  onToggleActive: (employee: Employee) => void;
   formatDate: (dateString: string) => string;
   formatCurrency: (amount: number) => string;
 }
 
-function EmployeeCard({ employee, onEdit, onDelete, formatDate, formatCurrency }: EmployeeCardProps) {
+function EmployeeCard({ employee, onEdit, onDelete, onToggleActive, formatDate, formatCurrency }: EmployeeCardProps) {
   const { labelOf } = useCategories();
 
   return (
@@ -766,6 +958,12 @@ function EmployeeCard({ employee, onEdit, onDelete, formatDate, formatCurrency }
           <span className="text-ink-500">Maaş:</span>
           <span className="ml-1 font-medium text-ink-900">{formatCurrency(employee.salary)}</span>
         </div>
+        {employee.isInsured && (
+          <div>
+            <span className="text-ink-500">Resmi Maaş:</span>
+            <span className="ml-1 font-medium text-ink-900">{formatCurrency(employee.officialSalary)}</span>
+          </div>
+        )}
         <div>
           <span className="text-ink-500">Çalışma Günü:</span>
           <span className="ml-1 font-medium text-ink-900">{employee.workingDays}</span>
@@ -784,6 +982,9 @@ function EmployeeCard({ employee, onEdit, onDelete, formatDate, formatCurrency }
         <button onClick={() => onEdit(employee)} className="link-action">
           <IconPencil className="h-4 w-4" />
           Düzenle
+        </button>
+        <button onClick={() => onToggleActive(employee)} className="link-action">
+          {employee.endDate ? 'Aktife Al' : 'Pasife Al'}
         </button>
         <button onClick={() => onDelete(employee)} className="link-danger">
           <IconTrash className="h-4 w-4" />
@@ -819,6 +1020,10 @@ export default function EmployeesPage() {
   // "Aktif Olmayan Çalışanlar" paneli (varsayılan kapalı)
   const [isInactiveOpen, setIsInactiveOpen] = useState(false);
 
+  // Pasife alma penceresi
+  const [deactivatingEmployee, setDeactivatingEmployee] = useState<Employee | null>(null);
+  const [isTogglingActive, setIsTogglingActive] = useState(false);
+
   // Fetch employees on mount
   useEffect(() => {
     fetchEmployees();
@@ -849,6 +1054,40 @@ export default function EmployeesPage() {
   const handleEditClick = (employee: Employee) => {
     setEditingEmployee(employee);
     setIsModalOpen(true);
+  };
+
+  // Pasife alma = işten çıkış tarihi girmek. Aktife alma = çıkış tarihini silmek.
+  const handleToggleActiveClick = async (employee: Employee) => {
+    if (!employee.endDate) {
+      setDeactivatingEmployee(employee);
+      return;
+    }
+    if (!window.confirm(`${employee.fullName} tekrar aktif yapılsın mı? İşten çıkış tarihi silinecek.`)) return;
+    setIsTogglingActive(true);
+    try {
+      await updateEmployee(employee.id, { endDate: null });
+      showToast(`${employee.fullName} aktife alındı`, 'success');
+      await fetchEmployees();
+    } catch (err) {
+      showToast(isApiError(err) ? err.message : 'İşlem sırasında bir hata oluştu', 'error');
+    } finally {
+      setIsTogglingActive(false);
+    }
+  };
+
+  const handleDeactivate = async (endDate: string) => {
+    if (!deactivatingEmployee) return;
+    setIsTogglingActive(true);
+    try {
+      await updateEmployee(deactivatingEmployee.id, { endDate });
+      showToast(`${deactivatingEmployee.fullName} pasife alındı`, 'success');
+      setDeactivatingEmployee(null);
+      await fetchEmployees();
+    } catch (err) {
+      showToast(isApiError(err) ? err.message : 'İşlem sırasında bir hata oluştu', 'error');
+    } finally {
+      setIsTogglingActive(false);
+    }
   };
 
   const handleDeleteClick = (employee: Employee) => {
@@ -1050,6 +1289,7 @@ export default function EmployeesPage() {
                     employee={employee}
                     onEdit={handleEditClick}
                     onDelete={handleDeleteClick}
+                    onToggleActive={handleToggleActiveClick}
                     formatDate={formatDate}
                     formatCurrency={formatCurrency}
                   />
@@ -1111,6 +1351,9 @@ export default function EmployeesPage() {
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-ink-500">
                           {formatCurrency(employee.salary)}
+                          {employee.isInsured && (
+                            <div className="text-xs text-ink-400">Resmi: {formatCurrency(employee.officialSalary)}</div>
+                          )}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-ink-500">
                           {employee.workingDays}
@@ -1122,6 +1365,12 @@ export default function EmployeesPage() {
                           >
                             <IconPencil className="h-4 w-4" />
                             Düzenle
+                          </button>
+                          <button
+                            onClick={() => handleToggleActiveClick(employee)}
+                            className="link-action mr-1"
+                          >
+                            Pasife Al
                           </button>
                           <button
                             onClick={() => handleDeleteClick(employee)}
@@ -1175,6 +1424,7 @@ export default function EmployeesPage() {
                       employee={employee}
                       onEdit={handleEditClick}
                       onDelete={handleDeleteClick}
+                      onToggleActive={handleToggleActiveClick}
                       formatDate={formatDate}
                       formatCurrency={formatCurrency}
                     />
@@ -1220,6 +1470,9 @@ export default function EmployeesPage() {
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-ink-500">
                             {formatCurrency(employee.salary)}
+                            {employee.isInsured && (
+                              <div className="text-xs text-ink-400">Resmi: {formatCurrency(employee.officialSalary)}</div>
+                            )}
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-ink-500">
                             {employee.workingDays}
@@ -1231,6 +1484,12 @@ export default function EmployeesPage() {
                             >
                               <IconPencil className="h-4 w-4" />
                               Düzenle
+                            </button>
+                            <button
+                              onClick={() => handleToggleActiveClick(employee)}
+                              className="link-action mr-1"
+                            >
+                              Aktife Al
                             </button>
                             <button
                               onClick={() => handleDeleteClick(employee)}
@@ -1248,7 +1507,7 @@ export default function EmployeesPage() {
 
                 <div className="card-footer">
                   Bu çalışanlar işten çıkış tarihinden sonraki dönemlerin puantaj tablosunda görünmez.
-                  Tekrar aktifleştirmek için "Düzenle" ile işten çıkış tarihini silebilirsin.
+                  Tekrar aktifleştirmek için "Aktife Al" düğmesini kullanabilirsin.
                 </div>
               </>
             )}
@@ -1264,6 +1523,15 @@ export default function EmployeesPage() {
         employee={editingEmployee}
         isLoading={isSaving}
       />
+
+      {deactivatingEmployee && (
+        <DeactivateModal
+          employee={deactivatingEmployee}
+          isLoading={isTogglingActive}
+          onClose={() => setDeactivatingEmployee(null)}
+          onConfirm={handleDeactivate}
+        />
+      )}
 
       <BulkEmployeeModal
         isOpen={isBulkModalOpen}

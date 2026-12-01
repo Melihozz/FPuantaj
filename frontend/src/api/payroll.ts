@@ -16,6 +16,10 @@ export interface PayrollEntry {
   overtime100: number;
   officialPayment: number;
   cashPayment: number;
+  /** Ek ücret toplamı (detaylar: api/adjustment) - sadece gayri resmiye eklenir */
+  extraPayment: number;
+  /** Kesinti toplamı - sadece gayri resmiden düşülür */
+  deduction: number;
   // Calculated fields
   dailyWage: number;
   earnedSalary: number;

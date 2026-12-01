@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import prisma from '../utils/prisma';
 import { AppError } from '../middleware/errorHandler';
+import { FIXED_OFFICIAL_PAYMENT } from '../config/payroll.config';
 
 export type WorkAreaType = string;
 
@@ -24,10 +25,17 @@ export const createEmployeeSchema = z.object({
     .optional()
     .nullable(),
   salary: z.number().positive('Maaş pozitif bir sayı olmalıdır'),
+  // Sigortalı çalışanın resmi maaşı. Gönderilmezse varsayılan asgari ücret kullanılır.
+  officialSalary: z.number().positive('Resmi maaş pozitif bir sayı olmalıdır').optional(),
   workingDays: z.number().int().min(1).max(31).default(30),
 });
 
-export const updateEmployeeSchema = createEmployeeSchema.partial();
+export const updateEmployeeSchema = createEmployeeSchema.partial().extend({
+  // Değişiklik hangi aydan itibaren puantaja yansısın? Verilmezse içinde
+  // bulunulan ay (Türkiye saati). Bu aydan önceki puantajlar değişmez.
+  effectiveMonth: z.number().int().min(1).max(12).optional(),
+  effectiveYear: z.number().int().min(2000).max(2100).optional(),
+});
 
 export type CreateEmployeeInput = z.infer<typeof createEmployeeSchema>;
 export type UpdateEmployeeInput = z.infer<typeof updateEmployeeSchema>;
@@ -41,6 +49,7 @@ export interface EmployeeResponse {
   startDate: Date;
   endDate: Date | null;
   salary: number;
+  officialSalary: number;
   workingDays: number;
   createdAt: Date;
   updatedAt: Date;
@@ -103,6 +112,7 @@ export async function createEmployee(input: CreateEmployeeInput): Promise<Employ
       startDate: new Date(validatedData.startDate),
       endDate: validatedData.endDate ? new Date(validatedData.endDate) : null,
       salary: validatedData.salary,
+      officialSalary: validatedData.officialSalary ?? FIXED_OFFICIAL_PAYMENT,
       workingDays: validatedData.workingDays,
     },
   });
@@ -110,8 +120,28 @@ export async function createEmployee(input: CreateEmployeeInput): Promise<Employ
   return employee;
 }
 
+/** Türkiye saatine göre içinde bulunulan ay */
+export function currentPeriodTR(now: Date = new Date()): { month: number; year: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Istanbul',
+    year: 'numeric',
+    month: 'numeric',
+  }).formatToParts(now);
+  const month = Number(parts.find((p) => p.type === 'month')?.value);
+  const year = Number(parts.find((p) => p.type === 'year')?.value);
+  return { month, year };
+}
+
+/** Puantaj satırlarında ay bazında kopyalanan çalışan alanları */
+const SNAPSHOT_FIELDS = ['salary', 'officialSalary', 'isInsured', 'workingDays', 'workArea'] as const;
+
 /**
  * Update an existing employee
+ *
+ * Çalışan kaydı her zaman güncellenir (yeni açılacak aylar bu bilgiyi alır).
+ * Maaş, resmi maaş, sigorta, gün sayısı ve çalışma alanı değişiklikleri ise
+ * puantajda sadece seçilen aydan (varsayılan: bu ay) itibaren uygulanır;
+ * daha önceki ayların puantajı olduğu gibi kalır.
  */
 export async function updateEmployee(
   id: string,
@@ -153,13 +183,48 @@ export async function updateEmployee(
   if (validatedData.salary !== undefined) {
     updateData.salary = validatedData.salary;
   }
+  if (validatedData.officialSalary !== undefined) {
+    updateData.officialSalary = validatedData.officialSalary;
+  }
   if (validatedData.workingDays !== undefined) {
     updateData.workingDays = validatedData.workingDays;
   }
 
-  const employee = await prisma.employee.update({
-    where: { id },
-    data: updateData,
+  // Puantaja yansıyacak alanlar
+  const snapshotData: Record<string, unknown> = {};
+  for (const field of SNAPSHOT_FIELDS) {
+    if (field in updateData) snapshotData[field] = updateData[field];
+  }
+
+  const current = currentPeriodTR();
+  const effectiveMonth = validatedData.effectiveMonth ?? current.month;
+  const effectiveYear = validatedData.effectiveYear ?? current.year;
+  if (effectiveYear * 12 + effectiveMonth > current.year * 12 + current.month) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Geçersiz veri', {
+      effectiveMonth: ['Geçerlilik ayı ileri bir tarih olamaz'],
+    });
+  }
+
+  const employee = await prisma.$transaction(async (tx) => {
+    const updated = await tx.employee.update({
+      where: { id },
+      data: updateData,
+    });
+
+    if (Object.keys(snapshotData).length > 0) {
+      await tx.payrollEntry.updateMany({
+        where: {
+          employeeId: id,
+          OR: [
+            { year: { gt: effectiveYear } },
+            { year: effectiveYear, month: { gte: effectiveMonth } },
+          ],
+        },
+        data: snapshotData,
+      });
+    }
+
+    return updated;
   });
 
   return employee;

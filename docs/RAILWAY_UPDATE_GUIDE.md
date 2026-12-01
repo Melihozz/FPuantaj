@@ -151,6 +151,31 @@ All migrations have been successfully applied.
 
 Bu güncellemeden sonra CORS için backend'e `CORS_ORIGIN` eklenmesi gerekmiştir. Çünkü backend artık sadece izin verilen frontend domainlerinden gelen tarayıcı isteklerini kabul eder.
 
+## 2026-12-01 Güncellemesi
+
+Bu sürümle 4 migration eklendi (hepsi sadece ekleme yapar, veri silmez):
+
+```txt
+20261201120000_add_employee_official_salary   Çalışan bazında resmi maaş (mevcutlara 28075)
+20261201130000_add_payroll_entry_snapshot     Puantaj satırına o ayın maaş/sigorta/gün/alan kopyası
+20261201140000_add_payroll_adjustments        Ek ücret / kesinti kalemleri
+20261201150000_add_leave_records              Yıllık izin kayıtları + kıdem başlangıcı
+```
+
+Önemli davranışlar:
+
+- Geçmiş aylar sabittir: puantaj hesabı çalışanın güncel bilgisiyle değil, satırdaki
+  ay kopyasıyla (`PayrollEntry.salary`, `officialSalary`, `isInsured`, `workingDays`,
+  `workArea`) yapılır. Çalışan düzenlenince değişiklik sadece seçilen aydan itibaren uygulanır.
+- `20261201130000` migration'ı yeni kolonları NOT NULL yapar. Eski backend kodu bu kolonları
+  doldurmadığı için migration ile yeni kod deploy'u arasında yeni puantaj satırı açılamaz.
+  Migration'dan hemen sonra push edilmeli.
+- İşe giriş tarihinden önceki aylardaki boş puantaj satırları gizlenir (silinmez).
+- Yıllık izin hesabı `Employee.seniorityDate` (yoksa `startDate`) üzerinden yapılır; puantajı etkilemez.
+
+Bu sürümde migration, yerel bilgisayardan Railway Postgres `DATABASE_PUBLIC_URL` ile
+`npx prisma migrate deploy` çalıştırılarak uygulandı (öncesinde `pg_dump` ile yedek alındı).
+
 ## Sık Hatalar ve Anlamları
 
 ### Frontend yeni ama backend eski

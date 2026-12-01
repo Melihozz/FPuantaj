@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Logo } from './Brand';
 import {
+  IconCalendar,
   IconChevronDown,
   IconClose,
   IconGrid,
@@ -37,6 +38,7 @@ export default function Navbar() {
   const navItems: NavItem[] = [
     { path: '/', label: 'Puantaj', icon: IconGrid },
     { path: '/mesailer', label: 'Mesailer', icon: IconClock },
+    { path: '/yillik-izin', label: 'Yıllık İzin', icon: IconCalendar },
     { path: '/log', label: 'İşlem Geçmişi', icon: IconHistory },
   ];
 

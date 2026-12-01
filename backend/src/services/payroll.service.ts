@@ -2,10 +2,7 @@ import { z } from 'zod';
 import prisma from '../utils/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { calculatePayroll, CalculationResult } from './calculation.service';
-import {
-  FIXED_OFFICIAL_PAYMENT,
-  OFFICIAL_WORKING_DAYS_BASE,
-} from '../config/payroll.config';
+import { OFFICIAL_WORKING_DAYS_BASE } from '../config/payroll.config';
 
 /**
  * Payroll Service
@@ -59,6 +56,8 @@ export interface PayrollEntryResponse {
   overtime100: number;
   officialPayment: number;
   cashPayment: number;
+  extraPayment: number;
+  deduction: number;
   // Calculated fields
   dailyWage: number;
   earnedSalary: number;
@@ -72,6 +71,7 @@ export interface PayrollEntryResponse {
     startDate: Date;
     endDate: Date | null;
     salary: number;
+    officialSalary: number;
     workingDays: number;
   };
   createdAt: Date;
@@ -93,6 +93,8 @@ function calculatePayrollFields(
     overtime100: number;
     officialPayment: number;
     cashPayment: number;
+    extraPayment: number;
+    deduction: number;
   }
 ): CalculationResult {
   return calculatePayroll({
@@ -105,7 +107,15 @@ function calculatePayrollFields(
     overtime100: entry.overtime100,
     officialPayment: entry.officialPayment,
     cashPayment: entry.cashPayment,
+    extraPayment: entry.extraPayment,
+    deduction: entry.deduction,
   });
+}
+
+/** Bir ayın ek ücret ve kesinti toplamları */
+export interface PayrollAdjustmentTotals {
+  extraPayment: number;
+  deduction: number;
 }
 
 /**
@@ -120,7 +130,9 @@ export function calculateOfficialAndCash(
   overtime50: number,
   overtime100: number,
   cashAdvance: number,
-  officialAdvance: number
+  officialAdvance: number,
+  officialSalary: number,
+  adjustments: PayrollAdjustmentTotals
 ): { officialPayment: number; cashPayment: number } {
   const dailyWage = salary / workingDays;
   const earnedSalary = dailyWage * daysWorked;
@@ -129,21 +141,72 @@ export function calculateOfficialAndCash(
   const safeOvertime100 = Math.max(0, overtime100);
   const safeCashAdvance = Math.max(0, cashAdvance);
   const safeOfficialAdvance = Math.max(0, officialAdvance);
+  // Ek ücret ve kesinti SADECE gayri resmi (elden) kısmı etkiler; resmi kısım
+  // sadece resmi avans ile azalır.
+  const netExtra = Math.max(0, adjustments.extraPayment) - Math.max(0, adjustments.deduction);
 
   if (!isInsured) {
-    const cashBase = safeEarned + safeOvertime50 + safeOvertime100;
+    const cashBase = Math.max(0, safeEarned + safeOvertime50 + safeOvertime100 + netExtra);
     const cashPayment = Math.max(0, cashBase - Math.min(cashBase, safeCashAdvance));
     return { officialPayment: 0, cashPayment };
   }
 
-  // Resmi baz: 28.075 TL, 30 güne bölünüp çalışılan gün kadar uygulanır
-  const officialDaily = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
+  // Resmi baz: çalışanın resmi maaşı, 30 güne bölünüp çalışılan gün kadar uygulanır
+  const officialDaily = Math.max(0, officialSalary) / OFFICIAL_WORKING_DAYS_BASE;
   const officialBase = Math.min(safeEarned, Math.max(0, officialDaily * daysWorked));
-  const cashBase = Math.max(0, safeEarned - officialBase) + safeOvertime50 + safeOvertime100;
+  const cashBase = Math.max(
+    0,
+    Math.max(0, safeEarned - officialBase) + safeOvertime50 + safeOvertime100 + netExtra
+  );
 
   const officialPayment = Math.max(0, officialBase - Math.min(officialBase, safeOfficialAdvance));
   const cashPayment = Math.max(0, cashBase - Math.min(cashBase, safeCashAdvance));
   return { officialPayment, cashPayment };
+}
+
+/**
+ * Puantaj satırında ay bazında saklanan çalışan bilgileri (anlık kopya).
+ * Çalışan sonradan düzenlense bile geçmiş ayların hesabı bu değerlerle yapılır.
+ */
+export interface PayrollSnapshot {
+  salary: number;
+  officialSalary: number;
+  isInsured: boolean;
+  workingDays: number;
+  workArea: string;
+}
+
+/** Çalışanın güncel bilgilerinden yeni puantaj satırı için anlık kopya üretir */
+export function snapshotFromEmployee(employee: PayrollSnapshot): PayrollSnapshot {
+  return {
+    salary: employee.salary,
+    officialSalary: employee.officialSalary,
+    isInsured: employee.isInsured,
+    workingDays: employee.workingDays,
+    workArea: employee.workArea,
+  };
+}
+
+/**
+ * İşe giriş ayından önceki bir satırda kullanıcının girdiği bir veri var mı?
+ * (avans, mesai veya varsayılandan farklı gün). Varsa satır gizlenmez ki
+ * para bilgisi kaybolmasın; yoksa satır yanlışlıkla oluşmuş boş bir kayıttır.
+ */
+function hasUserData(entry: {
+  daysWorked: number;
+  workingDays: number;
+  advance: number;
+  officialAdvance: number;
+  overtime50: number;
+  overtime100: number;
+}): boolean {
+  return (
+    entry.advance > 0 ||
+    entry.officialAdvance > 0 ||
+    entry.overtime50 > 0 ||
+    entry.overtime100 > 0 ||
+    (entry.daysWorked > 0 && entry.daysWorked !== entry.workingDays)
+  );
 }
 
 /**
@@ -163,36 +226,33 @@ function transformToResponse(
     overtime100: number;
     officialPayment: number;
     cashPayment: number;
+    extraPayment: number;
+    deduction: number;
     createdAt: Date;
     updatedAt: Date;
     employee: {
       id: string;
       fullName: string;
-      workArea: string;
-      isInsured: boolean;
       startDate: Date;
       endDate: Date | null;
-      salary: number;
-      workingDays: number;
     };
-  }
+  } & PayrollSnapshot
 ): PayrollEntryResponse {
+  // Hesap, çalışanın güncel bilgileriyle DEĞİL, bu aya ait kopya ile yapılır
   const split = calculateOfficialAndCash(
-    entry.employee.isInsured,
-    entry.employee.salary,
-    entry.employee.workingDays,
+    entry.isInsured,
+    entry.salary,
+    entry.workingDays,
     entry.daysWorked,
     entry.overtime50,
     entry.overtime100,
     entry.advance,
-    entry.officialAdvance
-  );
-
-  const calculations = calculatePayrollFields(
-    entry.employee.salary,
-    entry.employee.workingDays,
+    entry.officialAdvance,
+    entry.officialSalary,
     entry
   );
+
+  const calculations = calculatePayrollFields(entry.salary, entry.workingDays, entry);
 
   return {
     id: entry.id,
@@ -207,10 +267,23 @@ function transformToResponse(
     overtime100: entry.overtime100,
     officialPayment: split.officialPayment,
     cashPayment: split.cashPayment,
+    extraPayment: entry.extraPayment,
+    deduction: entry.deduction,
     dailyWage: calculations.dailyWage,
     earnedSalary: calculations.earnedSalary,
     totalReceivable: calculations.totalReceivable,
-    employee: entry.employee,
+    // Ekran ve Excel bu alanları employee üzerinden okur; o ayın değerleri verilir
+    employee: {
+      id: entry.employee.id,
+      fullName: entry.employee.fullName,
+      startDate: entry.employee.startDate,
+      endDate: entry.employee.endDate,
+      workArea: entry.workArea,
+      isInsured: entry.isInsured,
+      salary: entry.salary,
+      officialSalary: entry.officialSalary,
+      workingDays: entry.workingDays,
+    },
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };
@@ -240,42 +313,36 @@ export async function getPayrollByMonth(
     orderBy: { fullName: 'asc' },
   });
 
-  // Filter out employees who left before the selected month
-  // Employee should appear if: no endDate OR endDate is in the selected month or later
-  const employees = allEmployees.filter((emp) => {
-    if (!emp.endDate) return true; // No end date = still working
-    
-    const endDate = new Date(emp.endDate);
-    const endMonth = endDate.getMonth() + 1; // 0-indexed to 1-indexed
-    const endYear = endDate.getFullYear();
-    
-    // Include if end date is in selected month/year or later
-    if (endYear > year) return true;
-    if (endYear === year && endMonth >= month) return true;
-    
-    return false; // Employee left before this month
-  });
+  // Çalışanı bu ayın tablosunda göstermek için iki koşul:
+  // 1) Bu aydan önce ayrılmamış olmalı (endDate yok veya bu ay/sonrası)
+  // 2) Bu ay veya daha önce işe girmiş olmalı (startDate bu ay/öncesi).
+  //    Aksi halde Kasım'da eklenen biri Ekim tablosuna da düşerdi.
+  const periodKey = year * 12 + month;
+  const monthKey = (date: Date) => date.getFullYear() * 12 + (date.getMonth() + 1);
+
+  const notLeft = (emp: { endDate: Date | null }) =>
+    !emp.endDate || monthKey(new Date(emp.endDate)) >= periodKey;
+  const started = (emp: { startDate: Date }) => monthKey(new Date(emp.startDate)) <= periodKey;
+
+  const employees = allEmployees.filter((emp) => notLeft(emp) && started(emp));
 
   // Get existing payroll entries for this month/year
   const existingEntries = await prisma.payrollEntry.findMany({
     where: { month, year },
-    include: {
-      employee: true,
-    },
+    select: { employeeId: true },
   });
 
-  // Create a map of existing entries by employeeId
-  const existingMap = new Map(
-    existingEntries.map((entry) => [entry.employeeId, entry])
-  );
+  const existingIds = new Set(existingEntries.map((entry) => entry.employeeId));
 
-  // Create entries for employees that don't have one
+  // Bu ay için satırı olmayan çalışanlara satır aç. Satır, çalışanın ŞU ANKİ
+  // bilgilerinin kopyasıyla oluşur; sonrasında o ay için sabit kalır.
   const entriesToCreate = employees
-    .filter((emp) => !existingMap.has(emp.id))
+    .filter((emp) => !existingIds.has(emp.id))
     .map((emp) => ({
       employeeId: emp.id,
       month,
       year,
+      ...snapshotFromEmployee(emp),
       sortOrder: 0,
       daysWorked: emp.workingDays,
       advance: 0,
@@ -295,9 +362,6 @@ export async function getPayrollByMonth(
     });
   }
 
-  // Get active employee IDs for filtering
-  const activeEmployeeIds = new Set(employees.map((emp) => emp.id));
-
   // Fetch all entries again with employee data
   const allEntries = await prisma.payrollEntry.findMany({
     where: { month, year },
@@ -310,9 +374,12 @@ export async function getPayrollByMonth(
     ],
   });
 
-  // Filter to only include entries for active employees in this period
-  const filteredEntries = allEntries.filter((entry) => 
-    activeEmployeeIds.has(entry.employeeId)
+  // Ayrılmış çalışanlar gösterilmez (eski davranış). İşe giriş ayından önceki
+  // satırlar ise sadece içinde avans/mesai/gün gibi girilmiş veri varsa
+  // gösterilir; boş satırlar gizlenir ama SİLİNMEZ (giriş tarihi düzeltilirse
+  // geri gelir).
+  const filteredEntries = allEntries.filter(
+    (entry) => notLeft(entry.employee) && (started(entry.employee) || hasUserData(entry))
   );
 
   return filteredEntries.map(transformToResponse);
@@ -394,15 +461,19 @@ export async function updatePayroll(
   const nextOvertime50 = validatedData.overtime50 ?? existingEntry.overtime50;
   const nextOvertime100 = validatedData.overtime100 ?? existingEntry.overtime100;
 
-  const earned = Math.max(0, (existingEntry.employee.salary / existingEntry.employee.workingDays) * nextDaysWorked);
-  const officialDaily = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
-  const baseOfficial = existingEntry.employee.isInsured
+  const earned = Math.max(0, (existingEntry.salary / existingEntry.workingDays) * nextDaysWorked);
+  const officialDaily = existingEntry.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
+  const baseOfficial = existingEntry.isInsured
     ? Math.min(earned, Math.max(0, officialDaily * nextDaysWorked))
     : 0;
-  const baseCash = Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100);
+  const baseCash = Math.max(
+    0,
+    Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100) +
+      existingEntry.extraPayment - existingEntry.deduction
+  );
 
   const nextCashAdvance = Math.min(Math.max(0, nextCashAdvanceRaw), baseCash);
-  const nextOfficialAdvance = existingEntry.employee.isInsured
+  const nextOfficialAdvance = existingEntry.isInsured
     ? Math.min(Math.max(0, nextOfficialAdvanceRaw), baseOfficial)
     : 0;
 
@@ -410,14 +481,16 @@ export async function updatePayroll(
   updateData.officialAdvance = nextOfficialAdvance;
 
   const split = calculateOfficialAndCash(
-    existingEntry.employee.isInsured,
-    existingEntry.employee.salary,
-    existingEntry.employee.workingDays,
+    existingEntry.isInsured,
+    existingEntry.salary,
+    existingEntry.workingDays,
     nextDaysWorked,
     nextOvertime50,
     nextOvertime100,
     nextCashAdvance,
-    nextOfficialAdvance
+    nextOfficialAdvance,
+    existingEntry.officialSalary,
+    existingEntry
   );
   updateData.officialPayment = split.officialPayment;
   updateData.cashPayment = split.cashPayment;
@@ -486,21 +559,29 @@ export async function batchUpdatePayroll(
             })
           : null;
 
+        // Satır varsa o ayın kopyası, yoksa (yeni satır açılacaksa) çalışanın güncel bilgileri
+        const snap: PayrollSnapshot = existing ?? snapshotFromEmployee(employee);
+
         const nextDaysWorked = entry.daysWorked ?? existing?.daysWorked ?? 0;
         const nextOvertime50 = entry.overtime50 ?? existing?.overtime50 ?? 0;
         const nextOvertime100 = entry.overtime100 ?? existing?.overtime100 ?? 0;
-        const earned = Math.max(0, (employee.salary / employee.workingDays) * nextDaysWorked);
-        const officialDaily = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
-        const baseOfficial = employee.isInsured
+        const earned = Math.max(0, (snap.salary / snap.workingDays) * nextDaysWorked);
+        const officialDaily = snap.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
+        const baseOfficial = snap.isInsured
           ? Math.min(earned, Math.max(0, officialDaily * nextDaysWorked))
           : 0;
-        const baseCash = Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100);
+        const adj: PayrollAdjustmentTotals = existing ?? { extraPayment: 0, deduction: 0 };
+        const baseCash = Math.max(
+          0,
+          Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100) +
+            adj.extraPayment - adj.deduction
+        );
 
         const nextCashAdvance = Math.min(
           Math.max(0, entry.advance ?? existing?.advance ?? 0),
           baseCash
         );
-        const nextOfficialAdvance = employee.isInsured
+        const nextOfficialAdvance = snap.isInsured
           ? Math.min(
               Math.max(0, entry.officialAdvance ?? (existing as { officialAdvance?: number } | null)?.officialAdvance ?? 0),
               baseOfficial
@@ -509,14 +590,16 @@ export async function batchUpdatePayroll(
 
         const split = shouldRecalculateSplit
           ? calculateOfficialAndCash(
-              employee.isInsured,
-              employee.salary,
-              employee.workingDays,
+              snap.isInsured,
+              snap.salary,
+              snap.workingDays,
               nextDaysWorked,
               nextOvertime50,
               nextOvertime100,
               nextCashAdvance,
-              nextOfficialAdvance
+              nextOfficialAdvance,
+              snap.officialSalary,
+              adj
             )
           : null;
 
@@ -543,6 +626,7 @@ export async function batchUpdatePayroll(
             employeeId: entry.employeeId,
             month: entry.month,
             year: entry.year,
+            ...snapshotFromEmployee(employee),
             daysWorked: nextDaysWorked,
             advance: nextCashAdvance,
             officialAdvance: nextOfficialAdvance,

@@ -16,6 +16,8 @@ export interface Employee {
   startDate: string;
   endDate: string | null;
   salary: number;
+  /** Sigortalıysa resmi (bordroya yansıyan) aylık maaş */
+  officialSalary: number;
   workingDays: number;
   createdAt: string;
   updatedAt: string;
@@ -28,6 +30,7 @@ export interface CreateEmployeeInput {
   startDate: string;
   endDate?: string | null;
   salary: number;
+  officialSalary?: number;
   workingDays?: number;
 }
 
@@ -38,7 +41,11 @@ export interface UpdateEmployeeInput {
   startDate?: string;
   endDate?: string | null;
   salary?: number;
+  officialSalary?: number;
   workingDays?: number;
+  /** Maaş/sigorta/gün/alan değişikliği bu aydan itibaren puantaja yansır */
+  effectiveMonth?: number;
+  effectiveYear?: number;
 }
 
 export interface ApiError {

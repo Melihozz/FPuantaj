@@ -13,6 +13,8 @@ import { WorkArea } from '../api/employee';
 import { useCategories } from '../context/CategoryContext';
 import { getPayrollConfig, DEFAULT_PAYROLL_CONFIG, PayrollConfig } from '../api/config';
 import EditableCell from '../components/EditableCell';
+import AdjustmentModal from '../components/AdjustmentModal';
+import { AdjustmentType } from '../api/adjustment';
 import { useToast } from '../context/ToastContext';
 import { PanelLoader } from '../components/Loaders';
 import {
@@ -30,10 +32,27 @@ import {
 
 type EditableField = 'daysWorked' | 'advance' | 'officialAdvance' | 'overtime50' | 'overtime100';
 
+const PERIOD_STORAGE_KEY = 'puantaj_selected_period';
+
+/** Daha önce seçilmiş dönemi okur; yoksa veya bozuksa null döner */
+function readSavedPeriod(): { month: number; year: number } | null {
+  try {
+    const raw = localStorage.getItem(PERIOD_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { month?: unknown; year?: unknown };
+    const month = Number(parsed.month);
+    const year = Number(parsed.year);
+    if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+    return { month, year };
+  } catch {
+    return null;
+  }
+}
+
 export default function PayrollPage() {
   // Hesaplama sabitleri backend'den gelir; ulaşılamazsa varsayılanlar kullanılır.
   const [payrollConfig, setPayrollConfig] = useState<PayrollConfig>(DEFAULT_PAYROLL_CONFIG);
-  const FIXED_OFFICIAL_PAYMENT = payrollConfig.officialWageBase;
   const OFFICIAL_WORKING_DAYS_BASE = payrollConfig.officialWorkingDaysBase;
 
   useEffect(() => {
@@ -53,12 +72,26 @@ export default function PayrollPage() {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingArea, setDraggingArea] = useState<WorkArea | null>(null);
   const [draggingGroupArea, setDraggingGroupArea] = useState<WorkArea | null>(null);
+  // Açık ek ücret / kesinti penceresi (hangi satır, hangi tür)
+  const [adjustmentTarget, setAdjustmentTarget] = useState<{ entryId: string; type: AdjustmentType } | null>(null);
+  const adjustmentEntry = adjustmentTarget ? entries.find((e) => e.id === adjustmentTarget.entryId) : undefined;
   const { showToast } = useToast();
   const { labelOf, orderedCodes } = useCategories();
 
   const { month: currentMonth, year: currentYear } = getCurrentPeriod();
-  const [selectedMonth, setSelectedMonth] = useState(currentMonth);
-  const [selectedYear, setSelectedYear] = useState(currentYear);
+  // Seçili dönem tarayıcıda saklanır: sayfa yenilense de kullanıcının seçtiği
+  // ayda kalınır (ör. Aralık'ta Kasım düzenlenirken).
+  const [selectedMonth, setSelectedMonth] = useState(() => readSavedPeriod()?.month ?? currentMonth);
+  const [selectedYear, setSelectedYear] = useState(() => readSavedPeriod()?.year ?? currentYear);
+  const isCurrentPeriod = selectedMonth === currentMonth && selectedYear === currentYear;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PERIOD_STORAGE_KEY, JSON.stringify({ month: selectedMonth, year: selectedYear }));
+    } catch {
+      // Depolama kapalıysa (gizli pencere vb.) sadece hatırlanmaz, sayfa çalışmaya devam eder
+    }
+  }, [selectedMonth, selectedYear]);
   // Grup sırası kategorilerden gelir; kullanıcı sürükleyerek döneme özel
   // değiştirirse localStorage'a yazılır
   const [workAreaOrder, setWorkAreaOrder] = useState<WorkArea[]>(orderedCodes);
@@ -283,7 +316,6 @@ export default function PayrollPage() {
       const workbook = new ExcelJS.Workbook();
       const worksheet = workbook.addWorksheet('Puantaj');
       const moneyFormat = '#,##0.00';
-      const officialDailyRaw = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
 
       const formatExcelDate = (date: string | null) =>
         date ? new Date(date).toLocaleDateString('tr-TR') : '-';
@@ -303,6 +335,8 @@ export default function PayrollPage() {
         'Hak Edilen',
         '%50',
         '%100',
+        'Ek Ücret',
+        'Kesinti',
         'Resmi',
         'G.Resmi',
         'Toplam',
@@ -311,12 +345,12 @@ export default function PayrollPage() {
       worksheet.columns = [
         { width: 24 }, { width: 10 }, { width: 16 }, { width: 14 }, { width: 10 }, { width: 10 },
         { width: 13 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 13 },
-        { width: 12 }, { width: 12 }, { width: 13 }, { width: 13 }, { width: 13 },
+        { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 13 }, { width: 13 }, { width: 13 },
       ];
 
       const period = `${MONTH_NAMES[selectedMonth]} ${selectedYear}`;
       const titleRow = worksheet.addRow([`Puantaj Tablosu - ${period}`]);
-      worksheet.mergeCells(`A${titleRow.number}:Q${titleRow.number}`);
+      worksheet.mergeCells(`A${titleRow.number}:S${titleRow.number}`);
       titleRow.getCell(1).font = { bold: true, size: 14 };
       titleRow.getCell(1).alignment = { horizontal: 'left' };
       worksheet.addRow([]);
@@ -325,17 +359,19 @@ export default function PayrollPage() {
       const insuredExpr = (row: number) => `LOWER(TRIM($B${row}))="evet"`;
       const dailyWageExpr = (row: number) => `IF($E${row}>0,$D${row}/$E${row},0)`;
       const earnedExpr = (row: number) => `MAX(0,${dailyWageExpr(row)}*$F${row})`;
-      const officialBaseExpr = (row: number) =>
+      // Resmi günlük çalışana özeldir (resmi maaş / 30), bu yüzden satır satır verilir
+      const officialBaseExpr = (row: number, officialDailyRaw: number) =>
         `IF(${insuredExpr(row)},MIN(${earnedExpr(row)},MAX(0,${officialDailyRaw}*$F${row})),0)`;
-      const cashBaseExpr = (row: number) =>
-        `MAX(0,${earnedExpr(row)}-${officialBaseExpr(row)})+MAX(0,$M${row})+MAX(0,$N${row})`;
+      // Gayri resmi taban: hak edişin resmi dışı kısmı + mesailer + ek ücret (O) - kesinti (P)
+      const cashBaseExpr = (row: number, officialDailyRaw: number) =>
+        `MAX(0,MAX(0,${earnedExpr(row)}-${officialBaseExpr(row, officialDailyRaw)})+MAX(0,$M${row})+MAX(0,$N${row})+$O${row}-$P${row})`;
 
       displayAreas.forEach((area) => {
         const areaEntries = getSortedAreaEntries(area);
         if (areaEntries.length === 0) return;
 
         const groupTitle = worksheet.addRow([`${labelOf(area)} Çalışanları (${areaEntries.length} kişi)`]);
-        worksheet.mergeCells(`A${groupTitle.number}:Q${groupTitle.number}`);
+        worksheet.mergeCells(`A${groupTitle.number}:S${groupTitle.number}`);
         groupTitle.getCell(1).font = { bold: true, size: 12 };
 
         const headerRow = worksheet.addRow(headerLabels);
@@ -354,8 +390,8 @@ export default function PayrollPage() {
             right: { style: 'thin' },
           };
         });
-        const blueHeaderCols = [6, 10, 11, 13, 14];
-        const greenHeaderCols = [7, 8, 9, 12, 15, 16, 17];
+        const blueHeaderCols = [6, 10, 11, 13, 14, 15, 16];
+        const greenHeaderCols = [7, 8, 9, 12, 17, 18, 19];
         blueHeaderCols.forEach((col) => {
           headerRow.getCell(col).fill = {
             type: 'pattern',
@@ -389,23 +425,26 @@ export default function PayrollPage() {
             0,
             Math.max(0, entry.overtime50),
             Math.max(0, entry.overtime100),
+            Math.max(0, entry.extraPayment),
+            Math.max(0, entry.deduction),
             0,
             0,
             0,
           ]);
 
           const row = dataRow.number;
+          const officialDailyRaw = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
           dataRow.getCell(7).value = { formula: `IF(${insuredExpr(row)},MIN($I${row},${officialDailyRaw}),0)` };
           dataRow.getCell(8).value = { formula: `MAX(0,$I${row}-$G${row})` };
           dataRow.getCell(9).value = { formula: dailyWageExpr(row) };
           dataRow.getCell(12).value = { formula: earnedExpr(row) };
-          dataRow.getCell(15).value = {
-            formula: `IF(${insuredExpr(row)},MAX(0,${officialBaseExpr(row)}-MIN(${officialBaseExpr(row)},$K${row})),0)`,
+          dataRow.getCell(17).value = {
+            formula: `IF(${insuredExpr(row)},MAX(0,${officialBaseExpr(row, officialDailyRaw)}-MIN(${officialBaseExpr(row, officialDailyRaw)},$K${row})),0)`,
           };
-          dataRow.getCell(16).value = {
-            formula: `MAX(0,${cashBaseExpr(row)}-MIN(${cashBaseExpr(row)},$J${row}))`,
+          dataRow.getCell(18).value = {
+            formula: `MAX(0,${cashBaseExpr(row, officialDailyRaw)}-MIN(${cashBaseExpr(row, officialDailyRaw)},$J${row}))`,
           };
-          dataRow.getCell(17).value = { formula: `MAX(0,$L${row}+$M${row}+$N${row}-$J${row}-$K${row})` };
+          dataRow.getCell(19).value = { formula: `MAX(0,$L${row}+$M${row}+$N${row}+$O${row}-$P${row}-$J${row}-$K${row})` };
 
           dataRow.getCell(2).alignment = { horizontal: 'center' };
           dataRow.getCell(2).fill = {
@@ -417,8 +456,8 @@ export default function PayrollPage() {
             bold: true,
             color: { argb: entry.employee.isInsured ? 'FF166534' : 'FF991B1B' },
           };
-          const blueDataCols = [6, 10, 11, 13, 14];
-          const greenDataCols = [7, 8, 9, 12, 15, 16, 17];
+          const blueDataCols = [6, 10, 11, 13, 14, 15, 16];
+          const greenDataCols = [7, 8, 9, 12, 17, 18, 19];
           blueDataCols.forEach((col) => {
             dataRow.getCell(col).fill = {
               type: 'pattern',
@@ -433,7 +472,7 @@ export default function PayrollPage() {
               fgColor: { argb: 'FFF0FDF4' },
             };
           });
-          for (let c = 4; c <= 17; c++) {
+          for (let c = 4; c <= 19; c++) {
             dataRow.getCell(c).numFmt = moneyFormat;
             dataRow.getCell(c).alignment = { horizontal: 'right' };
           }
@@ -441,7 +480,7 @@ export default function PayrollPage() {
           dataRow.getCell(6).numFmt = '0';
           dataRow.getCell(5).alignment = { horizontal: 'center' };
           dataRow.getCell(6).alignment = { horizontal: 'center' };
-          for (let c = 1; c <= 17; c++) {
+          for (let c = 1; c <= 19; c++) {
             dataRow.getCell(c).border = {
               top: { style: 'thin' },
               left: { style: 'thin' },
@@ -488,9 +527,9 @@ export default function PayrollPage() {
       const totalRows: number[] = [];
       areaRanges.forEach((areaRange) => {
         const totalRow = worksheet.addRow([areaRange.label, 0, 0, 0]);
-        totalRow.getCell(2).value = { formula: `SUM($O$${areaRange.start}:$O$${areaRange.end})` };
-        totalRow.getCell(3).value = { formula: `SUM($P$${areaRange.start}:$P$${areaRange.end})` };
-        totalRow.getCell(4).value = { formula: `SUM($Q$${areaRange.start}:$Q$${areaRange.end})` };
+        totalRow.getCell(2).value = { formula: `SUM($Q$${areaRange.start}:$Q$${areaRange.end})` };
+        totalRow.getCell(3).value = { formula: `SUM($R$${areaRange.start}:$R$${areaRange.end})` };
+        totalRow.getCell(4).value = { formula: `SUM($S$${areaRange.start}:$S$${areaRange.end})` };
 
         totalRow.getCell(1).font = { bold: true };
         totalRow.getCell(2).numFmt = moneyFormat;
@@ -651,6 +690,20 @@ export default function PayrollPage() {
             </select>
           </div>
 
+          {!isCurrentPeriod && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMonth(currentMonth);
+                setSelectedYear(currentYear);
+              }}
+              className="btn btn-secondary"
+              title={`${MONTH_NAMES[currentMonth]} ${currentYear} dönemine dön`}
+            >
+              Bu aya dön
+            </button>
+          )}
+
           <button type="button" onClick={handleExportExcel} className="btn btn-success">
             <IconDownload className="h-[18px] w-[18px]" />
             Excel'e İndir
@@ -758,7 +811,7 @@ export default function PayrollPage() {
                 {/* Dar ekranda sütunlar üst üste binmesin: min genişliğin altında
                     yatay kaydırma devreye girer, geniş ekranda görünüm aynı kalır. */}
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1180px] table-fixed">
+                  <table className="w-full min-w-[1340px] table-fixed">
                     <thead className="bg-ink-50 border-b border-ink-200">
                       <tr>
                         <th className="px-2 py-2 text-left text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight">Çalışan</th>
@@ -775,6 +828,8 @@ export default function PayrollPage() {
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">Hak Edilen</th>
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">%50</th>
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">%100</th>
+                        <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-brand-100/60">Ek Ücret</th>
+                        <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-brand-100/60">Kesinti</th>
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">Resmi</th>
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">G.Resmi</th>
                         <th className="px-2 py-2 text-right text-[10.5px] font-bold text-ink-500 uppercase tracking-[0.03em] leading-tight bg-emerald-100/60">Toplam</th>
@@ -783,14 +838,19 @@ export default function PayrollPage() {
                     <tbody className="divide-y divide-ink-200/60">
                       {areaEntries.map(entry => {
                       const earned = Math.max(0, entry.earnedSalary);
-                      const officialDaily = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
+                      const officialDaily = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
                       const officialBase = entry.employee.isInsured
                         ? Math.min(earned, Math.max(0, officialDaily * entry.daysWorked))
                         : 0;
-                      const cashBase =
+                      // Ek ücret ve kesinti sadece gayri resmi kısmı etkiler
+                      const cashBase = Math.max(
+                        0,
                         Math.max(0, earned - officialBase) +
-                        Math.max(0, entry.overtime50) +
-                        Math.max(0, entry.overtime100);
+                          Math.max(0, entry.overtime50) +
+                          Math.max(0, entry.overtime100) +
+                          (entry.extraPayment || 0) -
+                          (entry.deduction || 0)
+                      );
 
                       const officialRemaining = entry.employee.isInsured
                         ? Math.max(0, officialBase - Math.min(officialBase, entry.officialAdvance))
@@ -831,7 +891,7 @@ export default function PayrollPage() {
                         <td className="px-2 py-1.5 text-xs text-center text-ink-400">{entry.employee.workingDays}</td>
                         <td className="px-2 py-1.5 bg-brand-50/60"><EditableCell value={entry.daysWorked} onChange={v => handleCellChange(entry.id, 'daysWorked', v)} min={0} max={31} isInteger disabled={savingId !== null} className="text-center" /></td>
                         {(() => {
-                          const officialDailyRaw = FIXED_OFFICIAL_PAYMENT / OFFICIAL_WORKING_DAYS_BASE;
+                          const officialDailyRaw = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
                           const officialDaily = entry.employee.isInsured ? Math.min(entry.dailyWage, officialDailyRaw) : 0;
                           const cashDaily = Math.max(0, entry.dailyWage - officialDaily);
                           return (
@@ -860,6 +920,24 @@ export default function PayrollPage() {
                         <td className="px-2 py-1.5 text-xs text-right whitespace-nowrap bg-emerald-50/50">{formatCurrency(entry.earnedSalary)}</td>
                         <td className="px-2 py-1.5 text-xs text-right whitespace-nowrap bg-emerald-50/50">{formatCurrency(entry.overtime50)}</td>
                         <td className="px-2 py-1.5 text-xs text-right whitespace-nowrap bg-emerald-50/50">{formatCurrency(entry.overtime100)}</td>
+                        {(['EXTRA_PAY', 'DEDUCTION'] as const).map((adjType) => {
+                          const value = adjType === 'EXTRA_PAY' ? entry.extraPayment || 0 : entry.deduction || 0;
+                          const tone = adjType === 'EXTRA_PAY' ? 'text-emerald-700' : 'text-rose-700';
+                          return (
+                            <td key={adjType} className="px-1 py-1 bg-brand-50/60">
+                              <button
+                                type="button"
+                                draggable={false}
+                                onClick={() => setAdjustmentTarget({ entryId: entry.id, type: adjType })}
+                                disabled={savingId !== null}
+                                className={`w-full rounded-md px-1.5 py-1 text-right text-xs whitespace-nowrap transition-colors hover:bg-white hover:ring-1 hover:ring-brand-200 ${value > 0 ? `font-semibold ${tone}` : 'text-ink-300'}`}
+                                title={adjType === 'EXTRA_PAY' ? 'Ek ücretleri gör / ekle' : 'Kesintileri gör / ekle'}
+                              >
+                                {value > 0 ? formatCurrency(value) : '+ Ekle'}
+                              </button>
+                            </td>
+                          );
+                        })}
                         {(() => {
                           return (
                             <>
@@ -882,6 +960,15 @@ export default function PayrollPage() {
             </div>
           );
         })}
+
+          {adjustmentTarget && adjustmentEntry && (
+            <AdjustmentModal
+              entry={adjustmentEntry}
+              type={adjustmentTarget.type}
+              onClose={() => setAdjustmentTarget(null)}
+              onChanged={(updated) => setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))}
+            />
+          )}
 
           {/* Totals summary */}
           <div className="card overflow-hidden">

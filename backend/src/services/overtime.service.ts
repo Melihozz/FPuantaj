@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Prisma, Employee } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { AppError } from '../middleware/errorHandler';
-import { calculateOfficialAndCash } from './payroll.service';
+import { calculateOfficialAndCash, snapshotFromEmployee } from './payroll.service';
 
 export const createOvertimeEntrySchema = z.object({
   employeeId: z.string().min(1, 'Çalışan zorunludur'),
@@ -118,6 +118,8 @@ async function createEntryInTx(
 
     const nextOvertime50 = (existing?.overtime50 ?? 0) + delta50;
     const nextOvertime100 = (existing?.overtime100 ?? 0) + delta100;
+    // Satır varsa o ayın kopyası, yoksa çalışanın güncel bilgileri kullanılır
+    const snap = existing ?? snapshotFromEmployee(employee);
     const daysWorked = existing?.daysWorked ?? employee.workingDays;
     const advance = existing?.advance ?? 0;
     const officialAdvance = existing?.officialAdvance ?? 0;
@@ -125,14 +127,16 @@ async function createEntryInTx(
     // Mesai elden ödeme tabanını büyütür; dağılımı yeniden hesapla ki
     // kayıtlı officialPayment/cashPayment kolonları bayat kalmasın.
     const split = calculateOfficialAndCash(
-      employee.isInsured,
-      employee.salary,
-      employee.workingDays,
+      snap.isInsured,
+      snap.salary,
+      snap.workingDays,
       daysWorked,
       nextOvertime50,
       nextOvertime100,
       advance,
-      officialAdvance
+      officialAdvance,
+      snap.officialSalary,
+      existing ?? { extraPayment: 0, deduction: 0 }
     );
 
     await tx.payrollEntry.upsert({
@@ -153,6 +157,7 @@ async function createEntryInTx(
         employeeId: input.employeeId,
         month: input.month,
         year: input.year,
+        ...snapshotFromEmployee(employee),
         sortOrder: 0,
         daysWorked,
         advance: 0,
@@ -247,15 +252,18 @@ export async function deleteOvertimeEntry(id: string) {
     const nextOvertime50 = existing.overtime50 - delta50;
     const nextOvertime100 = existing.overtime100 - delta100;
 
+    // Hesap o ayın kopyasıyla yapılır (çalışanın güncel bilgisiyle değil)
     const split = calculateOfficialAndCash(
-      entry.employee.isInsured,
-      entry.employee.salary,
-      entry.employee.workingDays,
+      existing.isInsured,
+      existing.salary,
+      existing.workingDays,
       existing.daysWorked,
       nextOvertime50,
       nextOvertime100,
       existing.advance,
-      existing.officialAdvance
+      existing.officialAdvance,
+      existing.officialSalary,
+      existing
     );
 
     await tx.payrollEntry.update({

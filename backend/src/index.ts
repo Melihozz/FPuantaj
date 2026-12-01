@@ -11,6 +11,8 @@ import { trafficFineRouter } from './routes/trafficFine';
 import { overtimeRouter } from './routes/overtime';
 import { configRouter } from './routes/config';
 import { categoryRouter } from './routes/category';
+import { adjustmentRouter } from './routes/adjustment';
+import { leaveRouter } from './routes/leave';
 import { errorHandler, AppError } from './middleware/errorHandler';
 
 const app = express();
@@ -54,6 +56,8 @@ app.use('/api/overtime', overtimeRouter);
 app.use('/api/logs', logRouter);
 app.use('/api/config', configRouter);
 app.use('/api/categories', categoryRouter);
+app.use('/api/adjustments', adjustmentRouter);
+app.use('/api/leaves', leaveRouter);
 
 // 404 - tanımsız route'lar
 app.use((req, res) => {
