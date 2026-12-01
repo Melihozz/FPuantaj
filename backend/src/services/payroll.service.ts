@@ -147,7 +147,8 @@ export function calculateOfficialAndCash(
 
   if (!isInsured) {
     const cashBase = Math.max(0, safeEarned + safeOvertime50 + safeOvertime100 + netExtra);
-    const cashPayment = Math.max(0, cashBase - Math.min(cashBase, safeCashAdvance));
+    // Sigortasızda resmi taraf yok; fazla avans taşacak yer olmadığından ödeme 0'da kalır
+    const cashPayment = Math.max(0, cashBase - safeCashAdvance);
     return { officialPayment: 0, cashPayment };
   }
 
@@ -159,8 +160,13 @@ export function calculateOfficialAndCash(
     Math.max(0, safeEarned - officialBase) + safeOvertime50 + safeOvertime100 + netExtra
   );
 
-  const officialPayment = Math.max(0, officialBase - Math.min(officialBase, safeOfficialAdvance));
-  const cashPayment = Math.max(0, cashBase - Math.min(cashBase, safeCashAdvance));
+  // Bir tarafa alacağından fazla avans verildiyse fazlası diğer taraftan düşülür:
+  // gayri resmiye fazla yatırılan resmiden, resmiye fazla yatırılan gayri resmiden.
+  const cashOverflow = Math.max(0, safeCashAdvance - cashBase);
+  const officialOverflow = Math.max(0, safeOfficialAdvance - officialBase);
+
+  const officialPayment = Math.max(0, officialBase - safeOfficialAdvance - cashOverflow);
+  const cashPayment = Math.max(0, cashBase - safeCashAdvance - officialOverflow);
   return { officialPayment, cashPayment };
 }
 
@@ -461,21 +467,10 @@ export async function updatePayroll(
   const nextOvertime50 = validatedData.overtime50 ?? existingEntry.overtime50;
   const nextOvertime100 = validatedData.overtime100 ?? existingEntry.overtime100;
 
-  const earned = Math.max(0, (existingEntry.salary / existingEntry.workingDays) * nextDaysWorked);
-  const officialDaily = existingEntry.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
-  const baseOfficial = existingEntry.isInsured
-    ? Math.min(earned, Math.max(0, officialDaily * nextDaysWorked))
-    : 0;
-  const baseCash = Math.max(
-    0,
-    Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100) +
-      existingEntry.extraPayment - existingEntry.deduction
-  );
-
-  const nextCashAdvance = Math.min(Math.max(0, nextCashAdvanceRaw), baseCash);
-  const nextOfficialAdvance = existingEntry.isInsured
-    ? Math.min(Math.max(0, nextOfficialAdvanceRaw), baseOfficial)
-    : 0;
+  // Avanslar girildiği gibi saklanır (alacağı aşabilir; fazlası diğer taraftan
+  // düşülür, bkz. calculateOfficialAndCash). Sigortasızda resmi avans olmaz.
+  const nextCashAdvance = Math.max(0, nextCashAdvanceRaw);
+  const nextOfficialAdvance = existingEntry.isInsured ? Math.max(0, nextOfficialAdvanceRaw) : 0;
 
   updateData.advance = nextCashAdvance;
   updateData.officialAdvance = nextOfficialAdvance;
@@ -565,27 +560,12 @@ export async function batchUpdatePayroll(
         const nextDaysWorked = entry.daysWorked ?? existing?.daysWorked ?? 0;
         const nextOvertime50 = entry.overtime50 ?? existing?.overtime50 ?? 0;
         const nextOvertime100 = entry.overtime100 ?? existing?.overtime100 ?? 0;
-        const earned = Math.max(0, (snap.salary / snap.workingDays) * nextDaysWorked);
-        const officialDaily = snap.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
-        const baseOfficial = snap.isInsured
-          ? Math.min(earned, Math.max(0, officialDaily * nextDaysWorked))
-          : 0;
         const adj: PayrollAdjustmentTotals = existing ?? { extraPayment: 0, deduction: 0 };
-        const baseCash = Math.max(
-          0,
-          Math.max(0, earned - baseOfficial) + Math.max(0, nextOvertime50) + Math.max(0, nextOvertime100) +
-            adj.extraPayment - adj.deduction
-        );
 
-        const nextCashAdvance = Math.min(
-          Math.max(0, entry.advance ?? existing?.advance ?? 0),
-          baseCash
-        );
+        // Avanslar girildiği gibi saklanır; fazlası diğer taraftan düşülür
+        const nextCashAdvance = Math.max(0, entry.advance ?? existing?.advance ?? 0);
         const nextOfficialAdvance = snap.isInsured
-          ? Math.min(
-              Math.max(0, entry.officialAdvance ?? (existing as { officialAdvance?: number } | null)?.officialAdvance ?? 0),
-              baseOfficial
-            )
+          ? Math.max(0, entry.officialAdvance ?? existing?.officialAdvance ?? 0)
           : 0;
 
         const split = shouldRecalculateSplit

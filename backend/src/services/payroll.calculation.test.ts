@@ -98,19 +98,42 @@ describe('calculateOfficialAndCash - SİGORTALI', () => {
     expect(result.cashPayment).toBeCloseTo(13425 - 2000, 6); // 11425
   });
 
-  it('resmi avans resmi tabanı aşarsa resmi ödeme 0 olur, eldene TAŞMAZ', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 99999, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+  it('resmi avans resmi alacağı aşarsa resmi 0 olur, fazlası gayri resmiden düşülür', () => {
+    // resmi alacak 28075, gayri resmi alacak 11925; resmiye 30000 yatırıldı
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 0, 30000, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.officialPayment).toBe(0);
-    // elden taraf resmi avanstan etkilenmez
-    expect(result.cashPayment).toBeCloseTo(11925, 6);
+    expect(result.cashPayment).toBeCloseTo(11925 - (30000 - 28075), 6); // 10000
   });
 
-  it('elden avans elden bazı aşarsa elden 0 olur, resmiye TAŞMAZ', () => {
-    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 99999, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+  it('gayri resmi avans gayri resmi alacağı aşarsa fazlası resmiden düşülür', () => {
+    // gayri resmi alacak 11925; 15000 yatırıldı -> 3075 fazla resmiden düşer
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 15000, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
 
     expect(result.cashPayment).toBe(0);
-    expect(result.officialPayment).toBeCloseTo(28075, 6);
+    expect(result.officialPayment).toBeCloseTo(28075 - 3075, 6); // 25000
+  });
+
+  it('kullanıcı örneği: G.R. alacak 30000, 35000 yatırıldı -> 5000 resmiden düşer', () => {
+    // maaş 58075: resmi 28075 + gayri resmi 30000
+    const result = calculateOfficialAndCash(true, 58075, 30, 30, 0, 0, 35000, 0, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+
+    expect(result.cashPayment).toBe(0);
+    expect(result.officialPayment).toBeCloseTo(28075 - 5000, 6);
+  });
+
+  it('iki taraf birlikte aşılırsa ikisi de 0 olur, eksiye düşmez', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 99999, 99999, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+
+    expect(result.officialPayment).toBe(0);
+    expect(result.cashPayment).toBe(0);
+  });
+
+  it('avanslar alacakları aşmıyorsa sonuç eskisiyle aynıdır', () => {
+    const result = calculateOfficialAndCash(true, 40000, 30, 30, 0, 0, 11925, 28075, FIXED_OFFICIAL_PAYMENT, NO_ADJ);
+
+    expect(result.officialPayment).toBeCloseTo(0, 6);
+    expect(result.cashPayment).toBeCloseTo(0, 6);
   });
 
   it('çalışılan gün 0 ise her iki ödeme de 0', () => {

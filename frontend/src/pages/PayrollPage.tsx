@@ -72,6 +72,14 @@ export default function PayrollPage() {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingArea, setDraggingArea] = useState<WorkArea | null>(null);
   const [draggingGroupArea, setDraggingGroupArea] = useState<WorkArea | null>(null);
+  // Alacaktan fazla girilen avans için onay bekleyen giriş
+  const [pendingOverpay, setPendingOverpay] = useState<{
+    entryId: string;
+    field: 'advance' | 'officialAdvance';
+    value: number;
+    base: number;
+    name: string;
+  } | null>(null);
   // Açık ek ücret / kesinti penceresi (hangi satır, hangi tür)
   const [adjustmentTarget, setAdjustmentTarget] = useState<{ entryId: string; type: AdjustmentType } | null>(null);
   const adjustmentEntry = adjustmentTarget ? entries.find((e) => e.id === adjustmentTarget.entryId) : undefined;
@@ -137,7 +145,46 @@ export default function PayrollPage() {
     }
   }, [selectedMonth, selectedYear, orderedCodes]);
 
-  const handleCellChange = async (entryId: string, field: EditableField, value: number) => {
+  /**
+   * Bir satırın resmi ve gayri resmi alacağı (avanslar düşülmeden).
+   * Ek ücret ve kesinti sadece gayri resmi tarafı etkiler.
+   */
+  const getBases = (entry: PayrollEntry) => {
+    const earned = Math.max(0, entry.earnedSalary);
+    const officialDaily = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
+    const officialBase = entry.employee.isInsured
+      ? Math.min(earned, Math.max(0, officialDaily * entry.daysWorked))
+      : 0;
+    const cashBase = Math.max(
+      0,
+      Math.max(0, earned - officialBase) +
+        Math.max(0, entry.overtime50) +
+        Math.max(0, entry.overtime100) +
+        (entry.extraPayment || 0) -
+        (entry.deduction || 0)
+    );
+    return { officialBase, cashBase };
+  };
+
+  const OVERPAY_EPSILON = 0.005;
+
+  // Avans alacağı aşıyorsa önce onay istenir; onaylanırsa girildiği gibi kaydedilir
+  const handleCellChange = (entryId: string, field: EditableField, value: number) => {
+    if (field === 'advance' || field === 'officialAdvance') {
+      const entry = entries.find((e) => e.id === entryId);
+      if (entry) {
+        const { officialBase, cashBase } = getBases(entry);
+        const base = field === 'advance' ? cashBase : officialBase;
+        if (value > base + OVERPAY_EPSILON) {
+          setPendingOverpay({ entryId, field, value, base, name: entry.employee.fullName });
+          return;
+        }
+      }
+    }
+    void saveCell(entryId, field, value);
+  };
+
+  const saveCell = async (entryId: string, field: EditableField, value: number) => {
     setSavingId(entryId);
     try {
       const updatedEntry = await updatePayroll(entryId, { [field]: value });
@@ -438,11 +485,14 @@ export default function PayrollPage() {
           dataRow.getCell(8).value = { formula: `MAX(0,$I${row}-$G${row})` };
           dataRow.getCell(9).value = { formula: dailyWageExpr(row) };
           dataRow.getCell(12).value = { formula: earnedExpr(row) };
+          // Fazla avans diğer taraftan düşülür: Resmi = R.alacak - R.avans - max(0, G.R.avans - G.R.alacak)
+          const ob = officialBaseExpr(row, officialDailyRaw);
+          const cb = cashBaseExpr(row, officialDailyRaw);
           dataRow.getCell(17).value = {
-            formula: `IF(${insuredExpr(row)},MAX(0,${officialBaseExpr(row, officialDailyRaw)}-MIN(${officialBaseExpr(row, officialDailyRaw)},$K${row})),0)`,
+            formula: `IF(${insuredExpr(row)},MAX(0,${ob}-$K${row}-MAX(0,$J${row}-${cb})),0)`,
           };
           dataRow.getCell(18).value = {
-            formula: `MAX(0,${cashBaseExpr(row, officialDailyRaw)}-MIN(${cashBaseExpr(row, officialDailyRaw)},$J${row}))`,
+            formula: `MAX(0,${cb}-$J${row}-MAX(0,IF(${insuredExpr(row)},$K${row},0)-${ob}))`,
           };
           dataRow.getCell(19).value = { formula: `MAX(0,$L${row}+$M${row}+$N${row}+$O${row}-$P${row}-$J${row}-$K${row})` };
 
@@ -837,25 +887,18 @@ export default function PayrollPage() {
                     </thead>
                     <tbody className="divide-y divide-ink-200/60">
                       {areaEntries.map(entry => {
-                      const earned = Math.max(0, entry.earnedSalary);
-                      const officialDaily = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
-                      const officialBase = entry.employee.isInsured
-                        ? Math.min(earned, Math.max(0, officialDaily * entry.daysWorked))
-                        : 0;
-                      // Ek ücret ve kesinti sadece gayri resmi kısmı etkiler
-                      const cashBase = Math.max(
-                        0,
-                        Math.max(0, earned - officialBase) +
-                          Math.max(0, entry.overtime50) +
-                          Math.max(0, entry.overtime100) +
-                          (entry.extraPayment || 0) -
-                          (entry.deduction || 0)
-                      );
+                      const { officialBase, cashBase } = getBases(entry);
+                      const officialAdv = entry.employee.isInsured ? entry.officialAdvance : 0;
+                      // Bir tarafa fazla yatırılan avans diğer taraftan düşülür
+                      const cashOverflow = Math.max(0, entry.advance - cashBase);
+                      const officialOverflow = Math.max(0, officialAdv - officialBase);
+                      const cashOver = cashOverflow > OVERPAY_EPSILON;
+                      const officialOver = officialOverflow > OVERPAY_EPSILON;
 
                       const officialRemaining = entry.employee.isInsured
-                        ? Math.max(0, officialBase - Math.min(officialBase, entry.officialAdvance))
+                        ? Math.max(0, officialBase - officialAdv - cashOverflow)
                         : 0;
-                      const cashRemaining = Math.max(0, cashBase - Math.min(cashBase, entry.advance));
+                      const cashRemaining = Math.max(0, cashBase - entry.advance - officialOverflow);
                       const isPaid = officialRemaining === 0 && cashRemaining === 0;
 
                       const paidRowClass = isPaid ? 'bg-amber-50/80' : '';
@@ -906,15 +949,30 @@ export default function PayrollPage() {
                           );
                         })()}
                         <td className="px-2 py-1.5 text-xs text-right whitespace-nowrap bg-emerald-50/50">{formatCurrency(entry.dailyWage)}</td>
-                        <td className="px-2 py-1.5 bg-brand-50/60"><EditableCell value={entry.advance} onChange={v => handleCellChange(entry.id, 'advance', v)} min={0} disabled={savingId !== null} className="text-right" prefix="₺" /></td>
-                        <td className={`px-2 py-1.5 ${entry.employee.isInsured ? 'bg-brand-50/60' : 'bg-ink-50'}`}>
+                        <td className={`px-2 py-1.5 ${cashOver ? 'bg-rose-100/70 ring-1 ring-inset ring-rose-200' : 'bg-brand-50/60'}`}>
                           <EditableCell
-                            value={entry.employee.isInsured ? entry.officialAdvance : 0}
+                            value={entry.advance}
+                            onChange={v => handleCellChange(entry.id, 'advance', v)}
+                            min={0}
+                            disabled={savingId !== null}
+                            className={`text-right ${cashOver ? 'text-rose-700' : ''}`}
+                            prefix="₺"
+                            tooltip={cashOver
+                              ? `Gayri resmi alacak: ${formatCurrency(cashBase)}\nYatırılan: ${formatCurrency(entry.advance)}\nFazla ${formatCurrency(cashOverflow)} resmiden düşüldü.`
+                              : undefined}
+                          />
+                        </td>
+                        <td className={`px-2 py-1.5 ${!entry.employee.isInsured ? 'bg-ink-50' : officialOver ? 'bg-rose-100/70 ring-1 ring-inset ring-rose-200' : 'bg-brand-50/60'}`}>
+                          <EditableCell
+                            value={officialAdv}
                             onChange={v => handleCellChange(entry.id, 'officialAdvance', v)}
                             min={0}
                             disabled={!entry.employee.isInsured || savingId !== null}
-                            className={`text-right ${entry.employee.isInsured ? '' : 'text-ink-400'}`}
+                            className={`text-right ${!entry.employee.isInsured ? 'text-ink-400' : officialOver ? 'text-rose-700' : ''}`}
                             prefix="₺"
+                            tooltip={officialOver
+                              ? `Resmi alacak: ${formatCurrency(officialBase)}\nYatırılan: ${formatCurrency(officialAdv)}\nFazla ${formatCurrency(officialOverflow)} gayri resmiden düşüldü.`
+                              : undefined}
                           />
                         </td>
                         <td className="px-2 py-1.5 text-xs text-right whitespace-nowrap bg-emerald-50/50">{formatCurrency(entry.earnedSalary)}</td>
@@ -960,6 +1018,51 @@ export default function PayrollPage() {
             </div>
           );
         })}
+
+          {pendingOverpay && (() => {
+            const isCash = pendingOverpay.field === 'advance';
+            const extra = pendingOverpay.value - pendingOverpay.base;
+            return (
+              <div className="modal-backdrop">
+                <div className="modal-panel max-w-md">
+                  <div className="modal-header">
+                    <h2 className="modal-title flex items-center gap-2">
+                      <IconAlertTriangle className="h-5 w-5 text-amber-500" />
+                      Alacaktan fazla avans
+                    </h2>
+                  </div>
+                  <div className="space-y-2 p-6 text-sm text-ink-700">
+                    <p><strong>{pendingOverpay.name}</strong></p>
+                    <p>
+                      {isCash ? 'Gayri resmi' : 'Resmi'} alacak: <strong>{formatCurrency(pendingOverpay.base)}</strong>
+                      <br />
+                      Girilen {isCash ? 'G.R. avans' : 'R. avans'}: <strong>{formatCurrency(pendingOverpay.value)}</strong>
+                    </p>
+                    <p>
+                      Fazla <strong className="text-rose-700">{formatCurrency(extra)}</strong>{' '}
+                      {isCash ? 'resmi' : 'gayri resmi'} ödemeden düşülecek ve hücre kırmızı işaretlenecek.
+                    </p>
+                  </div>
+                  <div className="flex justify-end gap-3 border-t border-ink-200/70 bg-ink-50/60 px-6 py-4">
+                    <button type="button" className="btn btn-secondary" onClick={() => setPendingOverpay(null)}>
+                      Vazgeç
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const p = pendingOverpay;
+                        setPendingOverpay(null);
+                        void saveCell(p.entryId, p.field, p.value);
+                      }}
+                    >
+                      Evet, kaydet
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {adjustmentTarget && adjustmentEntry && (
             <AdjustmentModal

@@ -16,6 +16,8 @@ interface EditableCellProps {
   className?: string;
   isInteger?: boolean;
   prefix?: string;
+  /** Üzerine gelince gösterilecek not (verilmezse "Düzenlemek için tıklayın") */
+  tooltip?: string;
 }
 
 export default function EditableCell({
@@ -27,6 +29,7 @@ export default function EditableCell({
   className = '',
   isInteger = false,
   prefix,
+  tooltip,
 }: EditableCellProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [inputValue, setInputValue] = useState(value.toString());
@@ -200,7 +203,7 @@ export default function EditableCell({
           ? 'cursor-not-allowed opacity-50'
           : 'cursor-pointer hover:bg-white hover:shadow-[0_0_0_1px_theme(colors.brand.300),0_1px_2px_rgb(17_20_29/.06)]'
       } ${prefix ? 'inline-flex items-center gap-1' : ''} ${className}`}
-      title={disabled ? 'Düzenleme devre dışı' : 'Düzenlemek için tıklayın'}
+      title={disabled ? 'Düzenleme devre dışı' : tooltip ?? 'Düzenlemek için tıklayın'}
     >
       {prefix && <span className="text-ink-400">{prefix}</span>}
       {formatDisplayValue(value)}
