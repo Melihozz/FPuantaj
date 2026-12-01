@@ -71,11 +71,14 @@ function assertPeriod(month: number, year: number) {
   }
 }
 
-/** Bir çalışanın bir aydaki ek ücret/kesinti kalemleri (en yeni başta) */
-export async function listAdjustments(employeeId: string, month: number, year: number) {
+/**
+ * Bir aydaki ek ücret/kesinti kalemleri (en yeni başta).
+ * employeeId verilmezse o ayın tüm çalışanlarının kalemleri döner (Excel için).
+ */
+export async function listAdjustments(employeeId: string | undefined, month: number, year: number) {
   assertPeriod(month, year);
   return prisma.payrollAdjustment.findMany({
-    where: { employeeId, month, year },
+    where: { month, year, ...(employeeId ? { employeeId } : {}) },
     orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
   });
 }

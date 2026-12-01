@@ -16,17 +16,17 @@ export const adjustmentRouter = Router();
 adjustmentRouter.use(authenticate);
 
 /**
- * GET /api/adjustments?employeeId=...&month=..&year=..
- * Bir çalışanın o aydaki ek ücret ve kesinti kalemleri
+ * GET /api/adjustments?month=..&year=..[&employeeId=...]
+ * O aydaki ek ücret ve kesinti kalemleri; employeeId verilirse sadece o çalışanın
  */
 adjustmentRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const employeeId = req.query.employeeId as string | undefined;
+    const employeeId = (req.query.employeeId as string | undefined) || undefined;
     const month = parseInt(req.query.month as string, 10);
     const year = parseInt(req.query.year as string, 10);
 
-    if (!employeeId || isNaN(month) || isNaN(year)) {
-      throw new AppError(400, 'INVALID_PARAMS', 'Çalışan, ay ve yıl parametreleri gereklidir');
+    if (isNaN(month) || isNaN(year)) {
+      throw new AppError(400, 'INVALID_PARAMS', 'Ay ve yıl parametreleri gereklidir');
     }
 
     res.json(await listAdjustments(employeeId, month, year));

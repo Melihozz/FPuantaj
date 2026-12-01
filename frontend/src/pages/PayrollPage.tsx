@@ -14,7 +14,7 @@ import { useCategories } from '../context/CategoryContext';
 import { getPayrollConfig, DEFAULT_PAYROLL_CONFIG, PayrollConfig } from '../api/config';
 import EditableCell from '../components/EditableCell';
 import AdjustmentModal from '../components/AdjustmentModal';
-import { AdjustmentType } from '../api/adjustment';
+import { AdjustmentType, PayrollAdjustment, getMonthAdjustments } from '../api/adjustment';
 import { useToast } from '../context/ToastContext';
 import { PanelLoader } from '../components/Loaders';
 import {
@@ -363,6 +363,27 @@ export default function PayrollPage() {
       const workbook = new ExcelJS.Workbook();
       const worksheet = workbook.addWorksheet('Puantaj');
       const moneyFormat = '#,##0.00';
+      // Dosya açılınca tüm formüller yeniden hesaplansın (önbellekte sonuç tutulmuyor)
+      workbook.calcProperties = { ...workbook.calcProperties, fullCalcOnLoad: true };
+
+      // Ek ücret / kesinti kalemleri: hücre notları ve detay sayfası için
+      let monthAdjustments: PayrollAdjustment[] = [];
+      try {
+        monthAdjustments = await getMonthAdjustments(selectedMonth, selectedYear);
+      } catch {
+        showToast('Ek ücret/kesinti detayları alınamadı; Excel detaysız oluşturuluyor', 'error');
+      }
+      const adjustmentsOf = (employeeId: string, type: AdjustmentType) =>
+        monthAdjustments
+          .filter((a) => a.employeeId === employeeId && a.type === type)
+          .sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+      const tl = (n: number) => `${n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
+
+      // Ekrandaki renklerle aynı (koşullu biçimlendirme: Excel'de değer değişince renk de güncellenir)
+      const OVERPAY_FILL = 'FFFFE4E6';
+      const RED_TEXT = 'FFBE123C';
+      const GREEN_TEXT = 'FF047857';
+      const PAID_FILL = 'FFFEF3C7';
 
       const formatExcelDate = (date: string | null) =>
         date ? new Date(date).toLocaleDateString('tr-TR') : '-';
@@ -400,6 +421,12 @@ export default function PayrollPage() {
       worksheet.mergeCells(`A${titleRow.number}:S${titleRow.number}`);
       titleRow.getCell(1).font = { bold: true, size: 14 };
       titleRow.getCell(1).alignment = { horizontal: 'left' };
+      const legendRow = worksheet.addRow([
+        'Kırmızı hücre: alacaktan fazla avans (fazlası diğer taraftan düşülür) · Sarı satır: ödemesi tamamlanmış · ' +
+          'Kırmızı toplam: eksi bakiye · Detaylar için hücre notlarına ve "Ek Ücret - Kesinti" sayfasına bakın',
+      ]);
+      worksheet.mergeCells(`A${legendRow.number}:S${legendRow.number}`);
+      legendRow.getCell(1).font = { italic: true, size: 9, color: { argb: 'FF64748B' } };
       worksheet.addRow([]);
 
       const areaRanges: Array<{ label: string; start: number; end: number }> = [];
@@ -494,7 +521,8 @@ export default function PayrollPage() {
           dataRow.getCell(18).value = {
             formula: `MAX(0,${cb}-$J${row}-MAX(0,IF(${insuredExpr(row)},$K${row},0)-${ob}))`,
           };
-          dataRow.getCell(19).value = { formula: `MAX(0,$L${row}+$M${row}+$N${row}+$O${row}-$P${row}-$J${row}-$K${row})` };
+          // Ekrandaki "Toplam" ile aynı: fazla avans varsa eksi çıkabilir
+          dataRow.getCell(19).value = { formula: `$L${row}+$M${row}+$N${row}+$O${row}-$P${row}-$J${row}-$K${row}` };
 
           dataRow.getCell(2).alignment = { horizontal: 'center' };
           dataRow.getCell(2).fill = {
@@ -538,6 +566,83 @@ export default function PayrollPage() {
               right: { style: 'thin' },
             };
           }
+
+          // --- Ekrandaki işaretler ---
+          // Fazla avans: hücre notu (indirme anındaki tutarlar)
+          const { officialBase, cashBase } = getBases(entry);
+          const officialAdv = entry.employee.isInsured ? entry.officialAdvance : 0;
+          const cashOverflow = Math.max(0, entry.advance - cashBase);
+          const officialOverflow = Math.max(0, officialAdv - officialBase);
+          if (cashOverflow > OVERPAY_EPSILON) {
+            dataRow.getCell(10).note =
+              `Gayri resmi alacak: ${tl(cashBase)}\nYatırılan: ${tl(entry.advance)}\nFazla ${tl(cashOverflow)} resmiden düşüldü.`;
+          }
+          if (officialOverflow > OVERPAY_EPSILON) {
+            dataRow.getCell(11).note =
+              `Resmi alacak: ${tl(officialBase)}\nYatırılan: ${tl(officialAdv)}\nFazla ${tl(officialOverflow)} gayri resmiden düşüldü.`;
+          }
+
+          // Ek ücret / kesinti: kalemler hücre notunda, tutar yeşil / kırmızı
+          (['EXTRA_PAY', 'DEDUCTION'] as const).forEach((type) => {
+            const col = type === 'EXTRA_PAY' ? 15 : 16;
+            const items = adjustmentsOf(entry.employeeId, type);
+            const total = type === 'EXTRA_PAY' ? entry.extraPayment : entry.deduction;
+            if (total > 0) {
+              dataRow.getCell(col).font = { bold: true, color: { argb: type === 'EXTRA_PAY' ? GREEN_TEXT : RED_TEXT } };
+            }
+            if (items.length > 0) {
+              dataRow.getCell(col).note = items
+                .map((a) => `${formatExcelDate(a.entryDate)} · ${a.description}: ${tl(a.amount)}`)
+                .join('\n');
+            }
+          });
+          dataRow.getCell(19).font = { bold: true, color: { argb: GREEN_TEXT } };
+
+          // Koşullu biçimlendirme: Excel'de değer değişirse renk de değişir
+          const insured = insuredExpr(row);
+          worksheet.addConditionalFormatting({
+            ref: `J${row}`,
+            rules: [{
+              type: 'expression',
+              priority: 1,
+              formulae: [`$J${row}>${cb}+0.005`],
+              style: {
+                fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: OVERPAY_FILL } },
+                font: { color: { argb: RED_TEXT }, bold: true },
+              },
+            }],
+          });
+          worksheet.addConditionalFormatting({
+            ref: `K${row}`,
+            rules: [{
+              type: 'expression',
+              priority: 1,
+              formulae: [`AND(${insured},$K${row}>${ob}+0.005)`],
+              style: {
+                fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: OVERPAY_FILL } },
+                font: { color: { argb: RED_TEXT }, bold: true },
+              },
+            }],
+          });
+          worksheet.addConditionalFormatting({
+            ref: `S${row}`,
+            rules: [{
+              type: 'expression',
+              priority: 2,
+              formulae: [`$S${row}<0`],
+              style: { font: { color: { argb: RED_TEXT }, bold: true } },
+            }],
+          });
+          // Ödemesi tamamlanmış satır (resmi ve gayri resmi kalan 0) - ekrandaki sarı satır
+          worksheet.addConditionalFormatting({
+            ref: `A${row} C${row}:E${row}`,
+            rules: [{
+              type: 'expression',
+              priority: 3,
+              formulae: [`AND(ROUND($Q${row},2)<=0,ROUND($R${row},2)<=0)`],
+              style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: PAID_FILL } } },
+            }],
+          });
         });
 
         const endDataRow = worksheet.rowCount;
@@ -627,6 +732,54 @@ export default function PayrollPage() {
           bottom: { style: 'thin' },
           right: { style: 'thin' },
         };
+      }
+
+      // --- "Ek Ücret - Kesinti" detay sayfası (ekrandaki pencerelerin içeriği) ---
+      const detailSheet = workbook.addWorksheet('Ek Ücret - Kesinti');
+      detailSheet.columns = [{ width: 26 }, { width: 18 }, { width: 12 }, { width: 12 }, { width: 40 }, { width: 14 }];
+      const detailTitle = detailSheet.addRow([`Ek Ücret ve Kesinti Kalemleri - ${period}`]);
+      detailTitle.getCell(1).font = { bold: true, size: 14 };
+      detailSheet.addRow([]);
+      const detailHeader = detailSheet.addRow(['Çalışan', 'Kategori', 'Tür', 'Tarih', 'Açıklama', 'Tutar']);
+      detailHeader.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FF334155' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+      });
+      const detailStart = detailHeader.number + 1;
+      displayAreas.forEach((area) => {
+        getSortedAreaEntries(area).forEach((entry) => {
+          (['EXTRA_PAY', 'DEDUCTION'] as const).forEach((type) => {
+            adjustmentsOf(entry.employeeId, type).forEach((a) => {
+              const r = detailSheet.addRow([
+                entry.employee.fullName,
+                labelOf(area),
+                type === 'EXTRA_PAY' ? 'Ek Ücret' : 'Kesinti',
+                formatExcelDate(a.entryDate),
+                a.description,
+                a.amount,
+              ]);
+              r.getCell(6).numFmt = moneyFormat;
+              r.getCell(6).font = { bold: true, color: { argb: type === 'EXTRA_PAY' ? GREEN_TEXT : RED_TEXT } };
+              r.eachCell((cell) => {
+                cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+              });
+            });
+          });
+        });
+      });
+      const detailEnd = detailSheet.rowCount;
+      if (detailEnd < detailStart) {
+        detailSheet.addRow(['Bu dönem için ek ücret veya kesinti girilmemiş.']).getCell(1).font = { italic: true };
+      } else {
+        detailSheet.addRow([]);
+        (['Ek Ücret', 'Kesinti'] as const).forEach((label) => {
+          const r = detailSheet.addRow([`Toplam ${label}`, '', '', '', '', 0]);
+          r.getCell(6).value = { formula: `SUMIF($C$${detailStart}:$C$${detailEnd},"${label}",$F$${detailStart}:$F$${detailEnd})` };
+          r.getCell(6).numFmt = moneyFormat;
+          r.getCell(1).font = { bold: true };
+          r.getCell(6).font = { bold: true, color: { argb: label === 'Ek Ücret' ? GREEN_TEXT : RED_TEXT } };
+        });
       }
 
       const filename = `puantaj_${selectedYear}_${String(selectedMonth).padStart(2, '0')}.xlsx`;

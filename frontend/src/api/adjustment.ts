@@ -54,6 +54,15 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json();
 }
 
+/** Bir aydaki tüm çalışanların kalemleri (Excel çıktısı için) */
+export async function getMonthAdjustments(month: number, year: number): Promise<PayrollAdjustment[]> {
+  const url = new URL(`${API_BASE_URL}/adjustments`);
+  url.searchParams.set('month', String(month));
+  url.searchParams.set('year', String(year));
+  const response = await fetch(url.toString(), { method: 'GET', headers: createHeaders() });
+  return handleResponse<PayrollAdjustment[]>(response);
+}
+
 export async function getAdjustments(
   employeeId: string,
   month: number,
