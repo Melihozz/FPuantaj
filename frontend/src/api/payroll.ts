@@ -139,6 +139,32 @@ export async function batchUpdatePayroll(entries: BatchUpdateEntry[]): Promise<P
   return handleResponse<PayrollEntry[]>(response);
 }
 
+/** CASH = gayri resmi (G.R.) avans, OFFICIAL = resmi (R.) avans */
+export type AdvanceType = 'CASH' | 'OFFICIAL';
+
+export interface BulkAdvanceItem {
+  employeeId: string;
+  type: AdvanceType;
+  amount: number;
+}
+
+/**
+ * Toplu avans: tutarlar mevcut avansların üzerine eklenir, tümü tek işlemde
+ * kaydedilir. Cevapta güncellenen puantaj satırları döner.
+ */
+export async function addAdvancesBulk(
+  month: number,
+  year: number,
+  items: BulkAdvanceItem[]
+): Promise<PayrollEntry[]> {
+  const response = await fetch(`${API_BASE_URL}/payroll/advances`, {
+    method: 'POST',
+    headers: createHeaders(),
+    body: JSON.stringify({ month, year, items }),
+  });
+  return handleResponse<PayrollEntry[]>(response);
+}
+
 // Helper to check if error is an ApiError
 export function isPayrollApiError(error: unknown): error is ApiError {
   return (

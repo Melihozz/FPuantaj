@@ -160,6 +160,10 @@ export const FIELD_LABELS: Record<string, string> = {
   leaveEnd: 'İzin Bitiş',
   leaveDays: 'İzin Günü',
   seniorityDate: 'Kıdem Başlangıcı',
+  rowCount: 'Satır Sayısı',
+  totalCashAdvance: 'Toplam G.R. Avans',
+  totalOfficialAdvance: 'Toplam R. Avans',
+  employees: 'Çalışanlar',
 };
 
 // Helper to format field name

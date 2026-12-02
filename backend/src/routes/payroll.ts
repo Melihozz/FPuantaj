@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { authenticate } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { auditLogMiddleware, captureOldData } from '../middleware/auditLog';
+import { addAdvancesBulk, validateBulkAdvanceInput } from '../services/advance.service';
 import prisma from '../utils/prisma';
 import {
   getPayrollByMonth,
@@ -91,6 +92,39 @@ payrollRouter.put(
     }
   }
 );
+
+/**
+ * POST /api/payroll/advances
+ * Toplu avans ekleme: { month, year, items: [{ employeeId, type: 'CASH'|'OFFICIAL', amount }] }
+ * Tutarlar mevcut avansların üzerine eklenir; tümü tek işlemde kaydedilir.
+ */
+payrollRouter.post('/advances', auditLogMiddleware('PAYROLL'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const validation = validateBulkAdvanceInput(req.body);
+    if (!validation.success) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Geçersiz veri', validation.errors);
+    }
+    const { month, year } = validation.data;
+    const result = await addAdvancesBulk(validation.data);
+    req.auditLog = {
+      entityType: 'PAYROLL',
+      entityId: `ADVANCE_BATCH_${year}_${month}`,
+      entityName: `Avans - ${month}/${year} (Toplu, ${result.employeeNames.length} kişi)`,
+      actionOverride: 'UPDATE',
+      newData: {
+        month,
+        year,
+        rowCount: validation.data.items.length,
+        totalCashAdvance: result.totalCash,
+        totalOfficialAdvance: result.totalOfficial,
+        employees: result.employeeNames,
+      },
+    };
+    res.json(result.entries);
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * POST /api/payroll/batch

@@ -4,6 +4,8 @@ import {
   getPayrollByMonth,
   updatePayroll,
   batchUpdatePayroll,
+  addAdvancesBulk,
+  BulkAdvanceItem,
   isPayrollApiError,
   formatCurrency,
   getCurrentPeriod,
@@ -14,6 +16,8 @@ import { useCategories } from '../context/CategoryContext';
 import { getPayrollConfig, DEFAULT_PAYROLL_CONFIG, PayrollConfig } from '../api/config';
 import EditableCell from '../components/EditableCell';
 import AdjustmentModal from '../components/AdjustmentModal';
+import BulkAdvanceModal from '../components/BulkAdvanceModal';
+import { getPayrollBases, OVERPAY_EPSILON } from '../utils/payrollBases';
 import { AdjustmentType, PayrollAdjustment, getMonthAdjustments } from '../api/adjustment';
 import { useToast } from '../context/ToastContext';
 import { PanelLoader } from '../components/Loaders';
@@ -72,6 +76,9 @@ export default function PayrollPage() {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingArea, setDraggingArea] = useState<WorkArea | null>(null);
   const [draggingGroupArea, setDraggingGroupArea] = useState<WorkArea | null>(null);
+  // Toplu avans penceresi
+  const [isBulkAdvanceOpen, setIsBulkAdvanceOpen] = useState(false);
+  const [isBulkAdvanceSaving, setIsBulkAdvanceSaving] = useState(false);
   // Alacaktan fazla girilen avans için onay bekleyen giriş
   const [pendingOverpay, setPendingOverpay] = useState<{
     entryId: string;
@@ -149,24 +156,8 @@ export default function PayrollPage() {
    * Bir satırın resmi ve gayri resmi alacağı (avanslar düşülmeden).
    * Ek ücret ve kesinti sadece gayri resmi tarafı etkiler.
    */
-  const getBases = (entry: PayrollEntry) => {
-    const earned = Math.max(0, entry.earnedSalary);
-    const officialDaily = entry.employee.officialSalary / OFFICIAL_WORKING_DAYS_BASE;
-    const officialBase = entry.employee.isInsured
-      ? Math.min(earned, Math.max(0, officialDaily * entry.daysWorked))
-      : 0;
-    const cashBase = Math.max(
-      0,
-      Math.max(0, earned - officialBase) +
-        Math.max(0, entry.overtime50) +
-        Math.max(0, entry.overtime100) +
-        (entry.extraPayment || 0) -
-        (entry.deduction || 0)
-    );
-    return { officialBase, cashBase };
-  };
+  const getBases = (entry: PayrollEntry) => getPayrollBases(entry, OFFICIAL_WORKING_DAYS_BASE);
 
-  const OVERPAY_EPSILON = 0.005;
 
   // Avans alacağı aşıyorsa önce onay istenir; onaylanırsa girildiği gibi kaydedilir
   const handleCellChange = (entryId: string, field: EditableField, value: number) => {
@@ -182,6 +173,21 @@ export default function PayrollPage() {
       }
     }
     void saveCell(entryId, field, value);
+  };
+
+  const handleBulkAdvanceSave = async (items: BulkAdvanceItem[]) => {
+    setIsBulkAdvanceSaving(true);
+    try {
+      const updated = await addAdvancesBulk(selectedMonth, selectedYear, items);
+      const byId = new Map(updated.map((u) => [u.id, u]));
+      setEntries((prev) => prev.map((e) => byId.get(e.id) ?? e));
+      showToast(`${items.length} avans satırı kaydedildi`, 'success');
+    } catch (err) {
+      showToast(isPayrollApiError(err) ? err.message : 'Avanslar kaydedilemedi', 'error');
+      throw err;
+    } finally {
+      setIsBulkAdvanceSaving(false);
+    }
   };
 
   const saveCell = async (entryId: string, field: EditableField, value: number) => {
@@ -907,6 +913,16 @@ export default function PayrollPage() {
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => setIsBulkAdvanceOpen(true)}
+            className="btn btn-secondary"
+            disabled={entries.length === 0}
+          >
+            <IconWallet className="h-[18px] w-[18px]" />
+            Toplu Avans
+          </button>
+
           <button type="button" onClick={handleExportExcel} className="btn btn-success">
             <IconDownload className="h-[18px] w-[18px]" />
             Excel'e İndir
@@ -1171,6 +1187,18 @@ export default function PayrollPage() {
             </div>
           );
         })}
+
+          {isBulkAdvanceOpen && (
+            <BulkAdvanceModal
+              entries={displayAreas.flatMap((area) => getSortedAreaEntries(area))}
+              month={selectedMonth}
+              year={selectedYear}
+              officialWorkingDaysBase={OFFICIAL_WORKING_DAYS_BASE}
+              isSaving={isBulkAdvanceSaving}
+              onSave={handleBulkAdvanceSave}
+              onClose={() => setIsBulkAdvanceOpen(false)}
+            />
+          )}
 
           {pendingOverpay && (() => {
             const isCash = pendingOverpay.field === 'advance';
