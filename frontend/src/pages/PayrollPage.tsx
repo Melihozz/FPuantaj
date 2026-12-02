@@ -17,7 +17,7 @@ import { getPayrollConfig, DEFAULT_PAYROLL_CONFIG, PayrollConfig } from '../api/
 import EditableCell from '../components/EditableCell';
 import AdjustmentModal from '../components/AdjustmentModal';
 import BulkAdvanceModal from '../components/BulkAdvanceModal';
-import { getPayrollBases, OVERPAY_EPSILON } from '../utils/payrollBases';
+import { describeOverpay, getPayrollBases, OVERPAY_EPSILON } from '../utils/payrollBases';
 import { AdjustmentType, PayrollAdjustment, getMonthAdjustments } from '../api/adjustment';
 import { useToast } from '../context/ToastContext';
 import { PanelLoader } from '../components/Loaders';
@@ -85,6 +85,8 @@ export default function PayrollPage() {
     field: 'advance' | 'officialAdvance';
     value: number;
     base: number;
+    /** Diğer tarafta fazlalığın düşülebileceği kalan ödeme */
+    otherRemaining: number;
     name: string;
   } | null>(null);
   // Açık ek ücret / kesinti penceresi (hangi satır, hangi tür)
@@ -167,7 +169,11 @@ export default function PayrollPage() {
         const { officialBase, cashBase } = getBases(entry);
         const base = field === 'advance' ? cashBase : officialBase;
         if (value > base + OVERPAY_EPSILON) {
-          setPendingOverpay({ entryId, field, value, base, name: entry.employee.fullName });
+          const otherRemaining =
+            field === 'advance'
+              ? entry.employee.isInsured ? Math.max(0, officialBase - entry.officialAdvance) : 0
+              : Math.max(0, cashBase - entry.advance);
+          setPendingOverpay({ entryId, field, value, base, otherRemaining, name: entry.employee.fullName });
           return;
         }
       }
@@ -428,7 +434,7 @@ export default function PayrollPage() {
       titleRow.getCell(1).font = { bold: true, size: 14 };
       titleRow.getCell(1).alignment = { horizontal: 'left' };
       const legendRow = worksheet.addRow([
-        'Kırmızı hücre: alacaktan fazla avans (fazlası diğer taraftan düşülür) · Sarı satır: ödemesi tamamlanmış · ' +
+        'Kırmızı hücre: alacaktan fazla avans (fazlası diğer taraftan düşülür, yetmezse Toplam eksiye düşer) · Sarı satır: ödemesi tamamlanmış · ' +
           'Kırmızı toplam: eksi bakiye · Detaylar için hücre notlarına ve "Ek Ücret - Kesinti" sayfasına bakın',
       ]);
       worksheet.mergeCells(`A${legendRow.number}:S${legendRow.number}`);
@@ -581,11 +587,13 @@ export default function PayrollPage() {
           const officialOverflow = Math.max(0, officialAdv - officialBase);
           if (cashOverflow > OVERPAY_EPSILON) {
             dataRow.getCell(10).note =
-              `Gayri resmi alacak: ${tl(cashBase)}\nYatırılan: ${tl(entry.advance)}\nFazla ${tl(cashOverflow)} resmiden düşüldü.`;
+              `Gayri resmi alacak: ${tl(cashBase)}\nYatırılan: ${tl(entry.advance)}\n` +
+              describeOverpay(cashOverflow, entry.employee.isInsured ? Math.max(0, officialBase - officialAdv) : 0, 'CASH', true, tl);
           }
           if (officialOverflow > OVERPAY_EPSILON) {
             dataRow.getCell(11).note =
-              `Resmi alacak: ${tl(officialBase)}\nYatırılan: ${tl(officialAdv)}\nFazla ${tl(officialOverflow)} gayri resmiden düşüldü.`;
+              `Resmi alacak: ${tl(officialBase)}\nYatırılan: ${tl(officialAdv)}\n` +
+              describeOverpay(officialOverflow, Math.max(0, cashBase - entry.advance), 'OFFICIAL', true, tl);
           }
 
           // Ek ücret / kesinti: kalemler hücre notunda, tutar yeşil / kırmızı
@@ -1127,7 +1135,8 @@ export default function PayrollPage() {
                             className={`text-right ${cashOver ? 'text-rose-700' : ''}`}
                             prefix="₺"
                             tooltip={cashOver
-                              ? `Gayri resmi alacak: ${formatCurrency(cashBase)}\nYatırılan: ${formatCurrency(entry.advance)}\nFazla ${formatCurrency(cashOverflow)} resmiden düşüldü.`
+                              ? `Gayri resmi alacak: ${formatCurrency(cashBase)}\nYatırılan: ${formatCurrency(entry.advance)}\n` +
+                                describeOverpay(cashOverflow, entry.employee.isInsured ? Math.max(0, officialBase - officialAdv) : 0, 'CASH', true, formatCurrency)
                               : undefined}
                           />
                         </td>
@@ -1140,7 +1149,8 @@ export default function PayrollPage() {
                             className={`text-right ${!entry.employee.isInsured ? 'text-ink-400' : officialOver ? 'text-rose-700' : ''}`}
                             prefix="₺"
                             tooltip={officialOver
-                              ? `Resmi alacak: ${formatCurrency(officialBase)}\nYatırılan: ${formatCurrency(officialAdv)}\nFazla ${formatCurrency(officialOverflow)} gayri resmiden düşüldü.`
+                              ? `Resmi alacak: ${formatCurrency(officialBase)}\nYatırılan: ${formatCurrency(officialAdv)}\n` +
+                                describeOverpay(officialOverflow, Math.max(0, cashBase - entry.advance), 'OFFICIAL', true, formatCurrency)
                               : undefined}
                           />
                         </td>
@@ -1219,10 +1229,10 @@ export default function PayrollPage() {
                       <br />
                       Girilen {isCash ? 'G.R. avans' : 'R. avans'}: <strong>{formatCurrency(pendingOverpay.value)}</strong>
                     </p>
-                    <p>
-                      Fazla <strong className="text-rose-700">{formatCurrency(extra)}</strong>{' '}
-                      {isCash ? 'resmi' : 'gayri resmi'} ödemeden düşülecek ve hücre kırmızı işaretlenecek.
+                    <p className="font-medium text-rose-700">
+                      {describeOverpay(extra, pendingOverpay.otherRemaining, isCash ? 'CASH' : 'OFFICIAL', false, formatCurrency)}
                     </p>
+                    <p className="text-ink-500">Hücre kırmızı işaretlenecek.</p>
                   </div>
                   <div className="flex justify-end gap-3 border-t border-ink-200/70 bg-ink-50/60 px-6 py-4">
                     <button type="button" className="btn btn-secondary" onClick={() => setPendingOverpay(null)}>

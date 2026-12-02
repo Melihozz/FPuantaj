@@ -21,6 +21,8 @@ export interface PayrollAdjustment {
   description: string;
   entryDate: string;
   createdAt: string;
+  /** Borç taksiti ise bağlı borç (Borçlar sayfasından otomatik eklenir) */
+  debtId?: string | null;
 }
 
 export interface CreateAdjustmentInput {

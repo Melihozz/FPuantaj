@@ -164,6 +164,13 @@ export const FIELD_LABELS: Record<string, string> = {
   totalCashAdvance: 'Toplam G.R. Avans',
   totalOfficialAdvance: 'Toplam R. Avans',
   employees: 'Çalışanlar',
+  debt: 'Borç',
+  debtTotal: 'Borç Tutarı',
+  debtMonthly: 'Aylık Kesinti',
+  debtStart: 'Kesinti Başlangıcı',
+  debtMonth: 'Ay',
+  debtMonthAmount: 'O Ayın Kesintisi',
+  debtPayment: 'Elden Ödeme',
 };
 
 // Helper to format field name

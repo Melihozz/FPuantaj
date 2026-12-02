@@ -52,6 +52,7 @@ model Employee {
   overtimeEntries    OvertimeEntry[]
   payrollAdjustments PayrollAdjustment[]
   leaveRecords       LeaveRecord[]
+  debts              EmployeeDebt[]
   /// Yıllık izin hesabının kıdem başlangıcı. Boşsa işe giriş tarihi (startDate)
   /// kullanılır. Puantajı etkilemez; sadece izin hesabında kullanılır.
   seniorityDate      DateTime?
@@ -153,19 +154,25 @@ model OvertimeEntry {
 /// Bir çalışana aynı ay için birden çok kayıt girilebilir; toplamları
 /// PayrollEntry.extraPayment / PayrollEntry.deduction alanlarına yazılır.
 model PayrollAdjustment {
-  id          String   @id @default(uuid())
+  id          String        @id @default(uuid())
   employeeId  String
-  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee    Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   month       Int
   year        Int
   type        String // EXTRA_PAY | DEDUCTION
   amount      Float
   description String
   entryDate   DateTime
-  createdAt   DateTime @default(now())
+  createdAt   DateTime      @default(now())
+  /// Borç taksiti ise bağlı olduğu borç (elle girilen kalemlerde boş)
+  debtId      String?
+  debt        EmployeeDebt? @relation(fields: [debtId], references: [id], onDelete: SetNull)
 
+  /// Bir borç için her ayda en fazla bir taksit (eşzamanlı açılışta çift kesinti olmasın)
+  @@unique([debtId, month, year])
   @@index([employeeId, year, month])
   @@index([year, month])
+  @@index([debtId])
 }
 
 /// Kullanılan yıllık izin kayıtları. Hak edilen izin işe giriş tarihinden
@@ -182,4 +189,53 @@ model LeaveRecord {
   createdAt   DateTime @default(now())
 
   @@index([employeeId])
+}
+
+/// Personele fazladan verilen ve ay ay kesilerek geri alınan borç.
+/// Her ayın taksiti, o ayın puantajında Kesinti kalemi (PayrollAdjustment,
+/// debtId dolu) olarak otomatik oluşur.
+model EmployeeDebt {
+  id            String   @id @default(uuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  totalAmount   Float
+  monthlyAmount Float
+  /// Kesintinin başlayacağı ay
+  startMonth    Int
+  startYear     Int
+  description   String
+  givenDate     DateTime
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  installments PayrollAdjustment[]
+  overrides    DebtMonthOverride[]
+  payments     DebtPayment[]
+
+  @@index([employeeId])
+}
+
+/// Bir ay için taksit tutarı değişikliği. amount = 0 -> "bu ay kesme".
+model DebtMonthOverride {
+  id     String       @id @default(uuid())
+  debtId String
+  debt   EmployeeDebt @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  month  Int
+  year   Int
+  amount Float
+
+  @@unique([debtId, month, year])
+}
+
+/// Borcun elden geri ödenen kısmı (puantaja kesinti yazılmaz).
+model DebtPayment {
+  id          String       @id @default(uuid())
+  debtId      String
+  debt        EmployeeDebt @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  amount      Float
+  paymentDate DateTime
+  description String?
+  createdAt   DateTime     @default(now())
+
+  @@index([debtId])
 }

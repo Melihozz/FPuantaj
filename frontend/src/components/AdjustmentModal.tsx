@@ -106,7 +106,9 @@ export default function AdjustmentModal({ entry, type, onClose, onChanged }: Adj
 
   const handleDelete = async (item: PayrollAdjustment) => {
     const ok = window.confirm(
-      `${formatCurrency(item.amount)} tutarındaki "${item.description}" kaydı silinsin mi?`
+      item.debtId
+        ? `Bu bir borç taksiti (${formatCurrency(item.amount)}). Silersen bu ay kesilmez ve taksit borcun sonuna eklenir. Devam edilsin mi?`
+        : `${formatCurrency(item.amount)} tutarındaki "${item.description}" kaydı silinsin mi?`
     );
     if (!ok) return;
     setIsSaving(true);
@@ -160,7 +162,10 @@ export default function AdjustmentModal({ entry, type, onClose, onChanged }: Adj
                   {items.map((item) => (
                     <tr key={item.id}>
                       <td className="py-2 pr-2 whitespace-nowrap text-ink-500">{formatDate(item.entryDate)}</td>
-                      <td className="py-2 pr-2 break-words text-ink-900">{item.description}</td>
+                      <td className="py-2 pr-2 break-words text-ink-900">
+                        {item.debtId && <span className="badge badge-warning mr-1.5 !px-1.5 !text-[10px]">Borç</span>}
+                        {item.description}
+                      </td>
                       <td className={`py-2 pr-2 text-right whitespace-nowrap font-semibold ${isDeduction ? 'text-rose-700' : 'text-emerald-700'}`}>
                         {formatCurrency(item.amount)}
                       </td>

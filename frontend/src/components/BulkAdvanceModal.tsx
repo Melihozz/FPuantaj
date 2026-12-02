@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react';
 import { AdvanceType, BulkAdvanceItem, MONTH_NAMES, PayrollEntry, formatCurrency } from '../api/payroll';
 import { useCategories } from '../context/CategoryContext';
 import EmployeeSearchSelect, { EmployeeOption } from './EmployeeSearchSelect';
-import { getPayrollBases, OVERPAY_EPSILON } from '../utils/payrollBases';
+import { describeOverpay, getPayrollBases, OVERPAY_EPSILON } from '../utils/payrollBases';
 import { IconAlertTriangle, IconClose, IconPlus, IconTrash } from './Icons';
 
 interface Row {
@@ -18,6 +18,7 @@ interface Overpay {
   base: number;
   next: number;
   excess: number;
+  otherRemaining: number;
 }
 
 const newRowId = () => `adv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -97,7 +98,12 @@ export default function BulkAdvanceModal({
     const current = type === 'CASH' ? entry.advance : entry.officialAdvance;
     const next = current + (type === 'CASH' ? add.cash : add.official);
     const base = type === 'CASH' ? cashBase : officialBase;
-    return { name: entry.employee.fullName, base, current, next, excess: Math.max(0, next - base) };
+    // Fazlalığın düşülebileceği diğer taraftaki kalan (bu penceredeki eklemeler dahil)
+    const otherRemaining =
+      type === 'CASH'
+        ? entry.employee.isInsured ? Math.max(0, officialBase - (entry.officialAdvance + add.official)) : 0
+        : Math.max(0, cashBase - (entry.advance + add.cash));
+    return { name: entry.employee.fullName, base, current, next, excess: Math.max(0, next - base), otherRemaining };
   };
 
   const totals = rows.reduce(
@@ -114,7 +120,7 @@ export default function BulkAdvanceModal({
       (['CASH', 'OFFICIAL'] as const).forEach((type) => {
         if ((type === 'CASH' ? add.cash : add.official) <= 0) return;
         const p = projection(employeeId, type);
-        if (p && p.excess > OVERPAY_EPSILON) list.push({ name: p.name, type, base: p.base, next: p.next, excess: p.excess });
+        if (p && p.excess > OVERPAY_EPSILON) list.push({ name: p.name, type, base: p.base, next: p.next, excess: p.excess, otherRemaining: p.otherRemaining });
       });
     });
     return list;
@@ -185,9 +191,8 @@ export default function BulkAdvanceModal({
                       {o.type === 'CASH' ? 'Gayri resmi' : 'Resmi'} alacak: <strong>{formatCurrency(o.base)}</strong> ·
                       Kayıttan sonra {o.type === 'CASH' ? 'G.R.' : 'R.'} avans: <strong>{formatCurrency(o.next)}</strong>
                     </div>
-                    <div>
-                      Fazla <strong className="text-rose-700">{formatCurrency(o.excess)}</strong>{' '}
-                      {o.type === 'CASH' ? 'resmi' : 'gayri resmi'} ödemeden düşülecek ve hücre kırmızı işaretlenecek.
+                    <div className="font-medium text-rose-700">
+                      {describeOverpay(o.excess, o.otherRemaining, o.type, false, formatCurrency)}
                     </div>
                   </li>
                 ))}
@@ -302,7 +307,7 @@ export default function BulkAdvanceModal({
                                 <div className="text-ink-700">{formatCurrency(p.base)}</div>
                                 {over && (
                                   <div className="text-xs font-semibold text-rose-700">
-                                    Fazla {formatCurrency(p.excess)} · {row.type === 'CASH' ? 'resmiden' : 'gayri resmiden'} düşülür
+                                    {describeOverpay(p.excess, p.otherRemaining, row.type, false, formatCurrency)}
                                   </div>
                                 )}
                               </div>

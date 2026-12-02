@@ -14,6 +14,7 @@ import {
   IconMenu,
   IconSliders,
   IconUsers,
+  IconWallet,
 } from './Icons';
 
 type IconComponent = (props: { className?: string }) => JSX.Element;
@@ -39,6 +40,7 @@ export default function Navbar() {
     { path: '/', label: 'Puantaj', icon: IconGrid },
     { path: '/mesailer', label: 'Mesailer', icon: IconClock },
     { path: '/yillik-izin', label: 'Yıllık İzin', icon: IconCalendar },
+    { path: '/borclar', label: 'Borçlar', icon: IconWallet },
     { path: '/log', label: 'İşlem Geçmişi', icon: IconHistory },
   ];
 

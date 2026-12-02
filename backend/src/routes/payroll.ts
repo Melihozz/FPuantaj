@@ -3,6 +3,7 @@ import { authenticate } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { auditLogMiddleware, captureOldData } from '../middleware/auditLog';
 import { addAdvancesBulk, validateBulkAdvanceInput } from '../services/advance.service';
+import { ensureDebtInstallmentsForMonth } from '../services/debt.service';
 import prisma from '../utils/prisma';
 import {
   getPayrollByMonth,
@@ -42,6 +43,14 @@ payrollRouter.get('/', async (req: Request, res: Response, next: NextFunction) =
 
     if (isNaN(month) || isNaN(year)) {
       throw new AppError(400, 'INVALID_PARAMS', 'Ay ve yıl parametreleri gereklidir');
+    }
+
+    // O ay kesilmesi gereken borç taksitlerini Kesinti olarak yaz. Bir hata
+    // puantajın açılmasını engellemesin; sadece loglanır.
+    if (month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
+      await ensureDebtInstallmentsForMonth(month, year).catch((err) => {
+        console.error('Borç taksitleri yazılamadı:', err);
+      });
     }
 
     const entries = await getPayrollByMonth(month, year);

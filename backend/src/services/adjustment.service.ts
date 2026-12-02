@@ -87,7 +87,7 @@ export async function listAdjustments(employeeId: string | undefined, month: num
  * Kalemlerden o ayın toplamlarını yeniden hesaplar ve puantaj satırına yazar.
  * Resmi/elden dağılımı da o ayın kopyası (maaş, sigorta...) ile güncellenir.
  */
-async function syncTotalsInTx(
+export async function syncTotalsInTx(
   tx: Prisma.TransactionClient,
   employeeId: string,
   month: number,
@@ -192,6 +192,15 @@ export async function deleteAdjustment(id: string) {
 
   const entry = await prisma.$transaction(async (tx) => {
     await tx.payrollAdjustment.delete({ where: { id } });
+    // Borç taksiti silinirse "bu ay kesme" sayılır: taksit borcun sonuna eklenir
+    // (aksi halde puantaj tekrar açıldığında otomatik olarak geri gelirdi)
+    if (existing.debtId) {
+      await tx.debtMonthOverride.upsert({
+        where: { debtId_month_year: { debtId: existing.debtId, month: existing.month, year: existing.year } },
+        update: { amount: 0 },
+        create: { debtId: existing.debtId, month: existing.month, year: existing.year, amount: 0 },
+      });
+    }
     return syncTotalsInTx(tx, existing.employeeId, existing.month, existing.year);
   });
 

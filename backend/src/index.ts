@@ -13,6 +13,7 @@ import { configRouter } from './routes/config';
 import { categoryRouter } from './routes/category';
 import { adjustmentRouter } from './routes/adjustment';
 import { leaveRouter } from './routes/leave';
+import { debtRouter } from './routes/debt';
 import { errorHandler, AppError } from './middleware/errorHandler';
 
 const app = express();
@@ -58,6 +59,7 @@ app.use('/api/config', configRouter);
 app.use('/api/categories', categoryRouter);
 app.use('/api/adjustments', adjustmentRouter);
 app.use('/api/leaves', leaveRouter);
+app.use('/api/debts', debtRouter);
 
 // 404 - tanımsız route'lar
 app.use((req, res) => {
